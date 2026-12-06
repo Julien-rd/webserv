@@ -1,0 +1,21 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>About · webserv</title>
+  <link rel="stylesheet" href="/style.css">
+  <link rel="icon" href="/images/logo.svg">
+</head>
+<body>
+<header><div class="wrap"><a class="brand" href="/">webserv</a><nav><a href="/about.html">Static site</a><a href="/files/">Listing</a><a href="/upload.html">Uploads</a><a href="/cgi.html">CGI</a><a href="/session/">Session</a><a href="/errors.html">Errors &amp; redirects</a></nav></div></header>
+<main class="wrap">
+<h1>About this site</h1>
+<p class="lead">A plain static page: HTML, a stylesheet and an image. Open the browser developer tools on the <em>Network</em> tab to see the request and response headers.</p>
+<p><img src="/images/logo.svg" alt="webserv logo" width="120" height="120"></p>
+<p>webserv reads its configuration, opens one listening socket per <code>ip:port</code> and serves every client from one <code>epoll</code> loop. A request is matched to a server by its <code>Host</code> header, then to the location with the longest matching prefix. The location decides what to do: redirect, run a CGI, save an upload, list a directory or send a file.</p>
+<p><a href="/">Back to the start page</a></p>
+</main>
+<footer><div class="wrap">Served by webserv, an HTTP/1.1 server in C++98 (epoll, non-blocking, CGI).</div></footer>
+</body>
+</html>

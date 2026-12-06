@@ -1,0 +1,34 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Errors and redirects · webserv</title>
+  <link rel="stylesheet" href="/style.css">
+  <link rel="icon" href="/images/logo.svg">
+</head>
+<body>
+<header><div class="wrap"><a class="brand" href="/">webserv</a><nav><a href="/about.html">Static site</a><a href="/files/">Listing</a><a href="/upload.html">Uploads</a><a href="/cgi.html">CGI</a><a href="/session/">Session</a><a href="/errors.html">Errors &amp; redirects</a></nav></div></header>
+<main class="wrap">
+<h1>Errors and redirects</h1>
+<p class="lead">Every link answers with a different status code. Check them in the Network tab of the developer tools.</p>
+<table>
+<tr><th>Link</th><th>Expected</th><th>Why</th></tr>
+<tr><td><a href="/this/does/not/exist">/this/does/not/exist</a></td><td class="status">404</td><td>custom page from <code>error_page 404</code></td></tr>
+<tr><td><a href="/private/">/private/</a></td><td class="status">403</td><td>directory without an index file and <code>autoindex off</code></td></tr>
+<tr><td><a href="/private/secret.txt">/private/secret.txt</a></td><td class="status">200</td><td>GET is allowed here</td></tr>
+<tr><td><a href="/old/">/old/</a></td><td class="status">301</td><td><code>return 301 /about.html;</code></td></tr>
+<tr><td><a href="/42">/42</a></td><td class="status">302</td><td><code>return 302 https://42.fr/;</code></td></tr>
+<tr><td><a href="/files">/files</a></td><td class="status">301</td><td>a directory requested without its trailing "/"</td></tr>
+<tr><td><a href="/cgi-bin/crash.py">/cgi-bin/crash.py</a></td><td class="status">502</td><td>the script exits with an error</td></tr>
+<tr><td><a href="/cgi-bin/loop.py">/cgi-bin/loop.py</a></td><td class="status">504</td><td>an endless script is killed after <code>cgi_timeout</code></td></tr>
+</table>
+<h2>Methods</h2>
+<pre><code>curl -X DELETE http://localhost:8080/private/secret.txt   # 405: allow_methods GET only
+curl -X DELETE http://localhost:8080/uploads/&lt;file&gt;      # 204: allowed in /uploads/
+curl -X PATCH  http://localhost:8080/                     # 405: method not supported
+curl -X BREW   http://localhost:8080/                     # 501: unknown method</code></pre>
+</main>
+<footer><div class="wrap">Served by webserv, an HTTP/1.1 server in C++98 (epoll, non-blocking, CGI).</div></footer>
+</body>
+</html>

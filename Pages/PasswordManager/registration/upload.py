@@ -21,8 +21,6 @@ content_type = os.environ.get('CONTENT_TYPE', 'application/octet-stream')
 # will corrupt raw image bytes. login.py/register.py can use text mode
 # because their bodies are url-encoded form data, not binary.
 raw_bytes = read_exact(sys.stdin.buffer, content_length)
-with open("/tmp/upload_debug.log", "a") as dbg:
-    dbg.write(f"CONTENT_LENGTH={content_length} actual_read={len(raw_bytes)}\n")
     
 ext_map = {
     'image/jpeg': '.jpg',

@@ -1,0 +1,34 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Home · webserv</title>
+  <link rel="stylesheet" href="/style.css">
+  <link rel="icon" href="/images/logo.svg">
+</head>
+<body>
+<header><div class="wrap"><a class="brand" href="/">webserv</a><nav><a href="/about.html">Static site</a><a href="/files/">Listing</a><a href="/upload.html">Uploads</a><a href="/cgi.html">CGI</a><a href="/session/">Session</a><a href="/errors.html">Errors &amp; redirects</a></nav></div></header>
+<main class="wrap">
+<h1>webserv demo</h1>
+<p class="lead">Each section of the evaluation sheet has a page or route here. Every page is served by <code>config/default.conf</code>.</p>
+<div class="grid">
+  <div class="card"><h3>Static website</h3><p>HTML, CSS and images with the right <code>Content-Type</code>.</p><ul><li><a href="/about.html">About page</a></li><li><a href="/images/logo.svg">An SVG image</a></li><li><a href="/static/logo.svg">The same image through <code>alias</code></a></li></ul></div>
+  <div class="card"><h3>Directory listing</h3><p><code>autoindex on</code> in <code>location /files/</code>.</p><ul><li><a href="/files/">/files/</a></li><li><a href="/files/docs">/files/docs</a> (redirects to add the "/")</li></ul></div>
+  <div class="card"><h3>Uploads and DELETE</h3><p>Files are saved in <code>upload_store</code>, fetched back with GET and removed with DELETE.</p><ul><li><a href="/upload.html">Upload page</a></li><li><a href="/uploads/">/uploads/</a> (listing)</li></ul></div>
+  <div class="card"><h3>CGI</h3><p>Python, PHP and shell CGIs. GET, POST and chunked bodies.</p><ul><li><a href="/cgi.html">CGI page</a></li><li><a href="/cgi-bin/env.py?name=webserv">env.py</a></li></ul></div>
+  <div class="card"><h3>Cookies and sessions</h3><p>A server-side session that remembers you across requests.</p><ul><li><a href="/session/">Session demo</a></li></ul></div>
+  <div class="card"><h3>Errors and redirects</h3><p>Custom error pages, <code>return</code> redirects and method limits.</p><ul><li><a href="/errors.html">Error and redirect page</a></li></ul></div>
+</div>
+<h2>Ports and host names</h2>
+<pre><code>curl http://localhost:8080/                                         # this site
+curl http://localhost:8081/                                         # another site, another port
+curl --resolve example.com:8080:127.0.0.1 http://example.com:8080/  # same port, other host name
+curl -H "Host: test.local" http://localhost:8080/                   # same thing with a Host header</code></pre>
+<h2>Body size limit</h2>
+<pre><code>curl -X POST -H "Content-Type: plain/text" --data "short body" http://localhost:8080/limit/                   # 201
+curl -X POST -H "Content-Type: plain/text" --data "BODY IS HERE write something longer than 64 bytes, longer than the limit" http://localhost:8080/limit/   # 413</code></pre>
+</main>
+<footer><div class="wrap">Served by webserv, an HTTP/1.1 server in C++98 (epoll, non-blocking, CGI).</div></footer>
+</body>
+</html>

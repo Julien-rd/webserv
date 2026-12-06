@@ -1,0 +1,30 @@
+:root { --ink: #16181d; --muted: #5d6470; --line: #e3e5e8; --accent: #1f5eff; --bg: #fafaf8; }
+* { box-sizing: border-box; }
+body { margin: 0; font: 16px/1.55 system-ui, -apple-system, "Segoe UI", sans-serif; color: var(--ink); background: var(--bg); }
+header { border-bottom: 1px solid var(--line); background: #fff; }
+header .wrap { display: flex; align-items: baseline; gap: 1rem; }
+header a.brand { font-weight: 700; font-size: 1.15rem; color: var(--ink); text-decoration: none; }
+header nav a { color: var(--muted); margin-right: .9rem; text-decoration: none; font-size: .95rem; }
+header nav a:hover { color: var(--accent); }
+.wrap { max-width: 920px; margin: 0 auto; padding: 1rem 1.25rem; }
+h1 { font-size: 1.9rem; margin: 1.5rem 0 .25rem; }
+h2 { font-size: 1.15rem; margin: 2rem 0 .5rem; }
+p.lead { color: var(--muted); margin-top: 0; }
+a { color: var(--accent); }
+.grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: .9rem; }
+.card { background: #fff; border: 1px solid var(--line); border-radius: 10px; padding: .9rem 1rem; }
+.card h3 { margin: 0 0 .35rem; font-size: 1rem; }
+.card p { margin: 0 0 .5rem; color: var(--muted); font-size: .92rem; }
+.card ul { margin: 0; padding-left: 1.1rem; font-size: .92rem; }
+code, pre { font: 13px/1.5 ui-monospace, "SF Mono", Menlo, Consolas, monospace; }
+pre { background: #fff; border: 1px solid var(--line); border-radius: 8px; padding: .75rem 1rem; overflow-x: auto; }
+code { background: #eef0f3; padding: .05rem .3rem; border-radius: 4px; }
+pre code { background: none; padding: 0; }
+form { display: grid; gap: .5rem; max-width: 520px; }
+input, textarea, select, button { font: inherit; padding: .45rem .6rem; border: 1px solid var(--line); border-radius: 6px; }
+button { background: var(--ink); color: #fff; border: none; cursor: pointer; width: fit-content; padding: .45rem 1rem; }
+button.danger { background: #b42318; }
+table { border-collapse: collapse; width: 100%; background: #fff; font-size: .92rem; }
+td, th { border: 1px solid var(--line); padding: .35rem .6rem; text-align: left; vertical-align: top; }
+.status { font-weight: 600; }
+footer { color: var(--muted); font-size: .85rem; border-top: 1px solid var(--line); margin-top: 3rem; }

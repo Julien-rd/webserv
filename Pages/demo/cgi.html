@@ -1,0 +1,37 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>CGI · webserv</title>
+  <link rel="stylesheet" href="/style.css">
+  <link rel="icon" href="/images/logo.svg">
+</head>
+<body>
+<header><div class="wrap"><a class="brand" href="/">webserv</a><nav><a href="/about.html">Static site</a><a href="/files/">Listing</a><a href="/upload.html">Uploads</a><a href="/cgi.html">CGI</a><a href="/session/">Session</a><a href="/errors.html">Errors &amp; redirects</a></nav></div></header>
+<main class="wrap">
+<h1>CGI</h1>
+<p class="lead">Scripts in <code>/cgi-bin/</code> run as child processes. They start in the script's own directory and get the request in <a href="https://www.rfc-editor.org/rfc/rfc3875">CGI/1.1</a> variables, with the body on stdin.</p>
+<div class="grid">
+  <div class="card"><h3>Python</h3><ul><li><a href="/cgi-bin/env.py">env.py</a> (variables)</li><li><a href="/cgi-bin/env.py/extra/path?a=1&amp;b=two">env.py with PATH_INFO and a query</a></li><li><a href="/cgi-bin/relative.py">relative.py</a> (reads a file next to it)</li></ul></div>
+  <div class="card"><h3>PHP (php-cgi)</h3><ul><li><a href="/cgi-bin/hello.php?name=evaluator">hello.php</a></li></ul></div>
+  <div class="card"><h3>Shell</h3><ul><li><a href="/cgi-bin/hello.sh">hello.sh</a></li></ul></div>
+  <div class="card"><h3>Behaviour</h3><ul><li><a href="/cgi-bin/slow.py">slow.py</a> (3 s; other pages stay fast meanwhile)</li><li><a href="/cgi-bin/crash.py">crash.py</a> (502)</li><li><a href="/cgi-bin/loop.py">loop.py</a> (504 after cgi_timeout)</li></ul></div>
+</div>
+<h2>POST a form</h2>
+<form method="post" action="/cgi-bin/env.py">
+  <input name="name" placeholder="name" value="Marvin">
+  <textarea name="message" rows="3">Hello from a form</textarea>
+  <button type="submit">POST to env.py</button>
+</form>
+<form method="post" action="/cgi-bin/hello.php">
+  <input name="name" placeholder="name" value="PHP user">
+  <button type="submit">POST to hello.php</button>
+</form>
+<h2>Chunked body</h2>
+<pre><code>curl -H "Transfer-Encoding: chunked" --data-binary @Makefile http://localhost:8080/cgi-bin/echo.py</code></pre>
+<p>The server removes the chunk framing. The script reads <code>CONTENT_LENGTH</code> bytes and stops at end of file.</p>
+</main>
+<footer><div class="wrap">Served by webserv, an HTTP/1.1 server in C++98 (epoll, non-blocking, CGI).</div></footer>
+</body>
+</html>

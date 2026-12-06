@@ -1,0 +1,31 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Uploads · webserv</title>
+  <link rel="stylesheet" href="/style.css">
+  <link rel="icon" href="/images/logo.svg">
+</head>
+<body>
+<header><div class="wrap"><a class="brand" href="/">webserv</a><nav><a href="/about.html">Static site</a><a href="/files/">Listing</a><a href="/upload.html">Uploads</a><a href="/cgi.html">CGI</a><a href="/session/">Session</a><a href="/errors.html">Errors &amp; redirects</a></nav></div></header>
+<main class="wrap">
+<h1>Uploads</h1>
+<p class="lead">The form posts <code>multipart/form-data</code> to <code>/uploads/</code>. The server saves the file in <code>upload_store</code> and answers <span class="status">201 Created</span>.</p>
+<form method="post" action="/uploads/" enctype="multipart/form-data">
+  <input type="file" name="file" multiple required>
+  <button type="submit">Upload</button>
+</form>
+<h2>Files in /uploads/</h2>
+<p>Each file can be opened (GET) or deleted (DELETE, sent by <code>upload.js</code>).</p>
+<table id="files"><tr><td>Loading…</td></tr></table>
+<h2>From the command line</h2>
+<pre><code>curl -F "file=@README.md" http://localhost:8080/uploads/                  # multipart, 201
+curl --data-binary @Makefile http://localhost:8080/uploads/Makefile.txt   # raw body, 201
+curl http://localhost:8080/uploads/Makefile.txt                           # get it back
+curl -X DELETE http://localhost:8080/uploads/Makefile.txt                 # 204</code></pre>
+<script src="/upload.js"></script>
+</main>
+<footer><div class="wrap">Served by webserv, an HTTP/1.1 server in C++98 (epoll, non-blocking, CGI).</div></footer>
+</body>
+</html>
