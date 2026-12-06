@@ -25,7 +25,9 @@ class Client {
     void init(int epfd, const t_config *config, const int sid, const int clientFd);
     void reset();
     bool recvBufferIsParsed() const;
-    int        prepareSendCGI(int pipeReadFd);
+    void handleCGIOutput(int pipeReadFd);
+    void handleCGIExit(int status);
+    void abortCGI(int statusCode);
     bool keepConnection() const;
 
     // getters
@@ -55,6 +57,7 @@ class Client {
 
     bool closeConnection(int reason);
     bool updateEpoll(const unsigned int &event);
+    void queueCGIResponse(void);
     void doCGI();
     void handleCGI();
 };

@@ -6,6 +6,7 @@
 #include "CGIResponse.hpp"
 
 #include <cerrno>
+#include <csignal>
 #include <cstdio>
 #include <cstring>
 #include <dirent.h>
@@ -27,6 +28,15 @@ CGI::CGI() {
     _pipeFd[1] = -1;
     _postPipeFd[0] = -1;
     _postPipeFd[1] = -1;
+    _CGIPid = -1;
+    _pid = -1;
+    _readRegisteredFd = -1;
+    _postRegisteredFd = -1;
+    _active = false;
+    _outputDone = false;
+    _exited = false;
+    _exitStatus = 0;
+    _lastProgressTime = 0;
 }
 
 // CGI::CGI(const CGI &obj)
@@ -61,6 +71,12 @@ const CGI &CGI::operator=(const CGI &obj) {
     _scriptName = obj._scriptName;
     _meta = obj._meta;
     _pid = obj._pid;
+    _CGIPid = obj._CGIPid;
+    _active = obj._active;
+    _outputDone = obj._outputDone;
+    _exited = obj._exited;
+    _exitStatus = obj._exitStatus;
+    _lastProgressTime = obj._lastProgressTime;
     _pipeFd[0] = obj._pipeFd[0];
     _pipeFd[0] = obj._pipeFd[0];
     _postPipeFd[1] = obj._postPipeFd[1];
@@ -167,25 +183,41 @@ bool CGI::pipeIO(void) {  // Fix: This might leak. Make smart adjustments to if/
     return true;
 }
 
+// Only called on EPOLLOUT, so the pipe has room: no errno check after write() (forbidden by the
+// subject). A failed or zero-byte write means the child stopped reading: give up on the body.
 void CGI::flushWriteBuffer(void) {
-    ssize_t n = write(_postPipeFd[1], _writeTotal.data() + _writeOffset, _writeTotal.size() - _writeOffset);
-    if (n == -1 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR))
+    if (_postRegisteredFd == -1)
         return;
-    if (n <= 0) {
-        epoll_ctl(_epfd, EPOLL_CTL_DEL, _postPipeFd[1], NULL);
-        close(_postPipeFd[1]);
-        _postRegisteredFd = -1;
-        return;
-    }
-    _writeOffset += static_cast<size_t>(n);
-    time(&_lastProgressTime);
+    ssize_t n = 0;
     if (_writeOffset < _writeTotal.size())
-        return;
-    epoll_ctl(_epfd, EPOLL_CTL_DEL, _postPipeFd[1], NULL);
-    close(_postPipeFd[1]);
-    _postRegisteredFd = -1;
+        n = write(_postRegisteredFd,
+                  &_writeTotal[_writeOffset],
+                  _writeTotal.size() - _writeOffset);
+    if (n > 0) {
+        _writeOffset += static_cast<size_t>(n);
+        time(&_lastProgressTime);
+        if (_writeOffset < _writeTotal.size())
+            return;
+    }
+    closePostPipe();
+}
+
+void CGI::closePostPipe(void) {
+    if (_postRegisteredFd != -1) {
+        epoll_ctl(_epfd, EPOLL_CTL_DEL, _postRegisteredFd, NULL);
+        close(_postRegisteredFd);
+        _postRegisteredFd = -1;
+    }
     _writeOffset = 0;
     _writeTotal.clear();
+}
+
+void CGI::closeReadPipe(void) {
+    if (_readRegisteredFd == -1)
+        return;
+    epoll_ctl(_epfd, EPOLL_CTL_DEL, _readRegisteredFd, NULL);
+    close(_readRegisteredFd);
+    _readRegisteredFd = -1;
 }
 
 bool CGI::spawnProcess(void) {
@@ -212,22 +244,37 @@ bool CGI::spawnProcess(void) {
         redirectIO();
         execute();
     } else {
+        // From here on the child exists: it is killed by killChild() and reaped by
+        // ServerManager::superviseCGIs(), whatever happens to this request.
+        _CGIPid = _pid;
+        _active = true;
+        _outputDone = false;
+        _exited = false;
+        _exitStatus = 0;
+        time(&_lastProgressTime);
         if (_pipeFd[1] != -1)
             close(_pipeFd[1]);
-        if (!addPipeToEpoll())
-            return false;
         if (_request->getMethod() == "POST") {
+            close(_postPipeFd[0]);
+            _postRegisteredFd = _postPipeFd[1];
+            _writeOffset = 0;
+            _writeTotal = _request->getBody();
             struct epoll_event ev;
             ev.events = EPOLLOUT;
             ev.data.u64 = (static_cast<uint64_t>(_CGIIdentifier) << 32) |
                           (static_cast<uint64_t>(_clientFd) << 16) |
                           static_cast<uint64_t>(_postPipeFd[1]);
-            epoll_ctl(_epfd, EPOLL_CTL_ADD, _postPipeFd[1], &ev);  // fix: this can fail what to do?
-            _postRegisteredFd = _postPipeFd[1];
-            _writeOffset = 0;
-            _writeTotal = _request->getBody();
-            time(&_lastProgressTime);
-            close(_postPipeFd[0]);
+            if (epoll_ctl(_epfd, EPOLL_CTL_ADD, _postPipeFd[1], &ev) == -1) {
+                close(_postPipeFd[1]);
+                close(_pipeFd[0]);
+                _postRegisteredFd = -1;
+                _writeTotal.clear();
+                return false;
+            }
+        }
+        if (!addPipeToEpoll()) {
+            close(_pipeFd[0]);
+            return false;
         }
     }
     return true;
@@ -294,6 +341,10 @@ void CGI::init(HttpRequest *request, int clientFd, int epfd, int sid, const t_co
     _CGIIdentifier = nextCGIIdentifier;
     _readRegisteredFd = -1;
     _postRegisteredFd = -1;
+    _active = false;
+    _outputDone = false;
+    _exited = false;
+    _exitStatus = 0;
     _request = request;
     _epfd = epfd;
     _sid = sid;
@@ -309,33 +360,33 @@ void CGI::init(HttpRequest *request, int clientFd, int epfd, int sid, const t_co
 void CGI::reset(void) {
     // _clientFd = -1; //fix: was buggy but where does this happen instead or does it just get
     // overwritten anyways
+    killChild();  // client went away (or response done): never leave a CGI running unattended
+    _active = false;
+    _outputDone = false;
+    _exited = false;
+    _exitStatus = 0;
     _CGIResponseLen = 0;
     _CGIIdentifier = 0;
-    _writeOffset = 0;
-    _writeTotal.clear();
     _CGIResponse.reset();
     _CGIResponseStr.erase();
     _CGIResponseStream.erase();
-    if (_readRegisteredFd != -1) {
-        epoll_ctl(_epfd, EPOLL_CTL_DEL, _readRegisteredFd, NULL);
-        close(_readRegisteredFd);
-        _readRegisteredFd = -1;
-    }
-    if (_postRegisteredFd != -1) {
-        epoll_ctl(_epfd, EPOLL_CTL_DEL, _postRegisteredFd, NULL);
-        close(_postRegisteredFd);
-        _postRegisteredFd = -1;
-    }
+    closeReadPipe();
+    closePostPipe();
     _scriptName.erase();
     _executable.erase();
     _argv.clear();
-    ;
 }
 
 unsigned int CGI::getIdentifier(void) const { return _CGIIdentifier; }
 int          CGI::getReadFd(void) const { return _readRegisteredFd; }
 int          CGI::getPostFd(void) const { return _postRegisteredFd; }
-pid_t        CGI::getPid(void) const { return _pid; }
+pid_t        CGI::getPid(void) const { return _CGIPid; }
+bool         CGI::isActive(void) const { return _active; }
+bool         CGI::awaitingExit(void) const { return _active && _outputDone && !_exited; }
+
+bool CGI::timedOut(time_t now) const {
+    return _active && now - _lastProgressTime >= CGI_TIMEOUT;
+}
 void         CGI::setReadFd(int fd) { _readRegisteredFd = fd; }
 void         CGI::setPostFd(int fd) { _postRegisteredFd = fd; }
 
@@ -354,7 +405,6 @@ bool CGI::doCGI(void) {
     if (!spawnProcess()) {
         return false;
     }
-    _CGIPid = getPid();  // oops
     return true;
 }
 
@@ -362,74 +412,120 @@ bool CGI::handleCGI() {
     std::stringstream ss;
     ss << "Server " << _sid << " CGI execution " << _request->getUri() << " ";
     log(Level::INFO, ss.str());
+    _CGIResponseStream.erase();
+    _CGIResponseLen = 0;
     if (!doCGI()) {
+        killChild();  // spawnProcess() may have forked before failing
+        _active = false;
         _request->setStatusCode(500);
         return false;
     }
-    _CGIResponseStream.erase();
-    _CGIResponseLen = 0;
     return true;
 }
 
 const CGIResponse &CGI::getResponse() { return _CGIResponse; }
 
-void CGI::errHandler(int fd, errPosition pos) {
-    _request->setStatusCode(500);
-    _CGIResponse.setConnection(false);
-    _CGIResponse.build(*_request);
-    if (pos == BEFORE_EPOLL)
-        epoll_ctl(_epfd, EPOLL_CTL_DEL, fd, NULL);
-    close(fd);
-    if (fd == _readRegisteredFd)
-        _readRegisteredFd = -1;
-    if (fd == _postRegisteredFd)
-        _postRegisteredFd = -1;
-}
-
+/*
+ * CGI lifecycle (nothing here ever blocks):
+ *
+ *   buildResponse()  reads the child's stdout on EPOLLIN/EPOLLHUP until EOF.
+ *   onExit()         is called by ServerManager::superviseCGIs(), which reaps every child
+ *                    with waitpid(-1, WNOHANG) once per loop iteration.
+ *   finalize()       builds the response once BOTH happened: EOF alone does not mean the
+ *                    child is waitable yet (the kernel closes its fds before it turns into
+ *                    a zombie), and an exit alone does not mean we read all the output.
+ *   abort()          kills the child (timeout, read error) and builds an error page; the
+ *                    zombie is still collected by superviseCGIs().
+ */
 int CGI::buildResponse(int pipeReadFd) {
+    char    buf[BUFFER_SIZE];
+    ssize_t bytesRead = read(pipeReadFd, buf, sizeof(buf));
 
-    std::string buf(BUFFER_SIZE, '\0');
-    ssize_t     bytesRead;
-
-    bytesRead = read(pipeReadFd, &buf[0], BUFFER_SIZE - 1);
-    if (bytesRead == -1) {
-        if (errno == EAGAIN || errno == EWOULDBLOCK)
-            return RESPONSE_PENDING;
-        _CGIResponseLen = 0;
-        _CGIResponseStream.erase();
-        log(Level::WARNING, "read() failed in Client::handleCGIResponse()");
-        errHandler(pipeReadFd, BEFORE_EPOLL);
-
-        return RESPONSE_ERR;
-    } else if (bytesRead == 0) {
-        int res = waitpid(_CGIPid, NULL, WNOHANG);
-        if (res == -1 && errno != ECHILD) {
-            epoll_ctl(_epfd, EPOLL_CTL_DEL, pipeReadFd, NULL);
-            close(pipeReadFd);
-            log(Level::WARNING, "waitpid() failed in Client::handleCGIResponse()");
-            errHandler(pipeReadFd, BEFORE_EPOLL);
-            return RESPONSE_ERR;
-        }
-        if (res == 0) {  // fix_CGI: delete this waitpid
-            kill(_CGIPid, SIGKILL);
-            waitpid(_CGIPid, NULL, 0);
-        }
-        if (epoll_ctl(_epfd, EPOLL_CTL_DEL, pipeReadFd, NULL) == -1) {
-            log(Level::WARNING, "epoll_ctl() DEL failed in readCGIPipe()");
-            errHandler(pipeReadFd, EPOLL);
-            return RESPONSE_ERR;
-        }
-        close(pipeReadFd);
-        _readRegisteredFd = -1;  // fix_CGI: _readReistered reset is this correct epoll style?
-        _CGIResponse.setCGIResponseStr(_CGIResponseStream);
-        _CGIResponse.setCGIResponseLen(_CGIResponseLen);
-        _CGIResponse.setConnection(true);  // fix: necessary?
-        _CGIResponse.build(*_request);
-        return RESPONSE_READY;
-    } else {
-        buf.resize(bytesRead);
+    // Only called after epoll reported the pipe readable, so -1 is a real error.
+    // No errno check after read() (forbidden by the subject).
+    if (bytesRead > 0) {
         _CGIResponseLen += bytesRead;
-        _CGIResponseStream.append(buf.data(), bytesRead);
+        _CGIResponseStream.append(buf, bytesRead);
+        time(&_lastProgressTime);
         return RESPONSE_PENDING;
     }
+    closeReadPipe();
+    if (bytesRead < 0) {
+        log(Level::WARNING, "read() from CGI pipe failed");
+        return abort(502);
+    }
+    _outputDone = true;
+    if (!_exited && _CGIPid > 0) {
+        int status;
+        if (waitpid(_CGIPid, &status, WNOHANG) == _CGIPid)
+            recordExit(status);
+    }
+    if (!_exited)
+        return RESPONSE_PENDING;  // superviseCGIs() reaps it and calls onExit()
+    return finalize();
+}
+
+int CGI::onExit(int status) {
+    recordExit(status);
+    if (!_active || !_outputDone)
+        return RESPONSE_PENDING;  // still draining stdout: buildResponse() finalizes on EOF
+    return finalize();
+}
+
+int CGI::abort(int statusCode) {
+    std::stringstream ss;
+    ss << "CGI " << _request->getUri() << " aborted with " << statusCode;
+    log(Level::WARNING, ss.str());
+    killChild();
+    closeReadPipe();
+    closePostPipe();
+    _active = false;
+    _request->setStatusCode(statusCode);
+    _CGIResponse.setConnection(true);
+    _CGIResponse.build(*_request);
+    return RESPONSE_ERR;
+}
+
+// Server shutdown only: SIGKILL cannot be ignored, so the blocking waitpid() returns at once.
+void CGI::terminate(void) {
+    if (_CGIPid > 0) {
+        kill(_CGIPid, SIGKILL);
+        waitpid(_CGIPid, NULL, 0);
+        _CGIPid = -1;
+    }
+    closeReadPipe();
+    closePostPipe();
+}
+
+void CGI::killChild(void) {
+    if (_CGIPid > 0 && !_exited)
+        kill(_CGIPid, SIGKILL);
+    _CGIPid = -1;  // forget it: superviseCGIs() still reaps the zombie
+}
+
+void CGI::recordExit(int status) {
+    _exited = true;
+    _exitStatus = status;
+    _CGIPid = -1;  // reaped: the pid may be reused, never signal it again
+}
+
+int CGI::finalize(void) {
+    bool cleanExit = WIFEXITED(_exitStatus) && WEXITSTATUS(_exitStatus) == 0;
+    if (!cleanExit || _CGIResponseLen == 0) {
+        std::stringstream ss;
+        ss << "CGI " << _request->getUri() << " failed (";
+        if (WIFSIGNALED(_exitStatus))
+            ss << "killed by signal " << WTERMSIG(_exitStatus);
+        else
+            ss << "exit code " << WEXITSTATUS(_exitStatus);
+        ss << ", " << _CGIResponseLen << " bytes of output)";
+        log(Level::WARNING, ss.str());
+        return abort(502);
+    }
+    _active = false;
+    _CGIResponse.setCGIResponseStr(_CGIResponseStream);
+    _CGIResponse.setCGIResponseLen(_CGIResponseLen);
+    _CGIResponse.setConnection(true);
+    _CGIResponse.build(*_request);
+    return RESPONSE_READY;
 }

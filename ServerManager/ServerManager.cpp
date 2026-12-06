@@ -27,9 +27,12 @@ ServerManager::ServerManager(const t_serverManagerContext &context)
         , _epfd(context.epfd)
         , _readyEventsCount(context.readyEventsCount)
         , _lastChecked(0)
-        , _triggeredEvents(context.triggeredEvents) {}
+        , _triggeredEvents(context.triggeredEvents)
+        , _cgiAwaitingExit(false) {}
 
 ServerManager::~ServerManager(void) {
+    for (std::map<int, Client>::iterator it = _clients.begin(); it != _clients.end(); ++it)
+        it->second.getCGI().terminate();
     for (std::map<int, Server>::iterator it = _servers.begin(); it != _servers.end(); it++) {
         it->second.closeClientFds();
         close(it->first);
@@ -104,6 +107,45 @@ void ServerManager::timeoutClients() {
     }
 }
 
+/**
+ * @brief Reaps finished CGI children and enforces the CGI timeout. Runs once per loop iteration.
+ *
+ * Every child is reaped here with waitpid(-1, WNOHANG), never with a blocking wait: a child whose
+ * client is gone (timeout, disconnect, abort) was already sent SIGKILL and has no owner anymore,
+ * so its exit status is just dropped. Children that still have an owner get their status
+ * forwarded so the response can be built.
+ */
+void ServerManager::superviseCGIs(void) {
+    int   status;
+    pid_t pid;
+
+    while ((pid = waitpid(-1, &status, WNOHANG)) > 0) {
+        for (std::map<int, Client>::iterator it = _clients.begin(); it != _clients.end(); ++it) {
+            if (it->second.getCGI().getPid() == pid) {
+                it->second.handleCGIExit(status);
+                break;
+            }
+        }
+    }
+    time_t now = time(NULL);
+    _cgiAwaitingExit = false;
+    for (std::map<int, Client>::iterator it = _clients.begin(); it != _clients.end(); ++it) {
+        CGI &cgi = it->second.getCGI();
+        if (!cgi.isActive())
+            continue;
+        if (cgi.timedOut(now))
+            it->second.abortCGI(504);
+        else if (cgi.awaitingExit())
+            _cgiAwaitingExit = true;
+    }
+}
+
+/**
+ * @brief epoll_wait timeout. Short while a CGI closed its stdout but is not reaped yet, so its
+ * response does not wait for the next unrelated event (or the 1 s idle tick).
+ */
+int ServerManager::pollTimeout(void) const { return _cgiAwaitingExit ? 5 : 1000; }
+
 void ServerManager::loopReadyEvents(void) {
     timeoutClients();
     for (int i = 0; i < _readyEventsCount; ++i) {
@@ -120,37 +162,27 @@ void ServerManager::loopReadyEvents(void) {
             uint32_t cgiId = static_cast<uint32_t>(u64 >> 32);
             int      clientFd = static_cast<int>(static_cast<uint16_t>((u64 >> 16) & 0xFFFF));
             int      pipeFd = static_cast<int>(static_cast<uint16_t>(u64 & 0xFFFF));
+            uint32_t events = _triggeredEvents[i].events;
+
+            // A CGI's pipes are closed together with its client or when its response is built,
+            // so an event that no longer matches a live CGI is stale (left over from earlier in
+            // this batch). Its fd number may already belong to someone else: ignore, don't close.
             std::map<int, Client>::iterator it = _clients.find(clientFd);
-            if (it == _clients.end()) {
-                epoll_ctl(_epfd, EPOLL_CTL_DEL, pipeFd, NULL);
-                close(pipeFd);
+            if (it == _clients.end() || it->second.getCGI().getIdentifier() != cgiId)
                 continue;
-            }
             Client &client = it->second;
+            CGI    &cgi = client.getCGI();
 
-            if (client.getCGI().getReadFd() == pipeFd) {
-                int readFd = client.getCGI().getReadFd();
-                if (_triggeredEvents[i].events & EPOLLERR ||
-                    client.getCGI().getIdentifier() != cgiId) {
-                    epoll_ctl(_epfd, EPOLL_CTL_DEL, readFd, NULL);
-                    close(readFd);
-                    client.getCGI().setReadFd(-1);
-                } else if (_triggeredEvents[i].events & (EPOLLIN | EPOLLHUP)) {
-                    client.prepareSendCGI(readFd);
-                }
-            } else if (client.getCGI().getPostFd() == pipeFd) {
-                int postFd = client.getCGI().getPostFd();
-
-                if (client.getCGI().getIdentifier() != cgiId ||
-                    _triggeredEvents[i].events & (EPOLLHUP | EPOLLERR)) {
-
-                    epoll_ctl(_epfd, EPOLL_CTL_DEL, postFd, NULL);
-                    close(postFd);
-                    client.getCGI().setPostFd(-1);
-                } else if (_triggeredEvents[i].events & (EPOLLOUT)) {
-                    client.getCGI().flushWriteBuffer();
-                }
+            if (cgi.getReadFd() == pipeFd) {
+                if (events & (EPOLLIN | EPOLLHUP | EPOLLERR))
+                    client.handleCGIOutput(pipeFd);
+            } else if (cgi.getPostFd() == pipeFd) {
+                if (events & (EPOLLHUP | EPOLLERR))
+                    cgi.closePostPipe();  // child closed its stdin or exited
+                else if (events & EPOLLOUT)
+                    cgi.flushWriteBuffer();
             }
         }
     }
+    superviseCGIs();
 }

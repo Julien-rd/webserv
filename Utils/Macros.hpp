@@ -5,6 +5,7 @@
 #define ROOT_FOLDER "Pages"
 #define ERR 1
 #define TIMEOUT 20
+#define CGI_TIMEOUT 10  // seconds without CGI progress (stdin written / stdout read) -> 504
 #define MEGABYTE 1048576
 #define KEEP 0
 #define CLOSE 1

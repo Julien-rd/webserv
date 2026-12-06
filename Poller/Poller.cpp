@@ -23,12 +23,8 @@ bool Poller::createEpoll(void) {
     return 0;
 }
 
-int Poller::epollWait(void) {
-    _readyEventsCount = epoll_wait(_epfd,
-                                   _triggeredEvents.data(),
-                                   MAX_EVENTS,
-                                   1000);  // NEXT TODO: 1000ms timeout and check for client last
-                                           // activity over 10 difference to time()
+int Poller::epollWait(int timeoutMs) {
+    _readyEventsCount = epoll_wait(_epfd, _triggeredEvents.data(), MAX_EVENTS, timeoutMs);
     if (_readyEventsCount == -1) {
         if (errno == EINTR)
             return 0;

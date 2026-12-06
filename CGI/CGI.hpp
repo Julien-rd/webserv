@@ -3,6 +3,7 @@
 #include "../Client/HttpRequest/HttpRequest.hpp"
 #include "../ConfigParser/Structs.hpp"
 
+#include <ctime>
 #include <string>
 #include <sys/types.h>
 
@@ -10,8 +11,7 @@
 
 class Client;
 
-enum errPosition { EPOLL, BEFORE_EPOLL };
-
+// RESPONSE_READY and RESPONSE_ERR both mean "a response was built, send it".
 enum status { RESPONSE_READY, RESPONSE_PENDING, RESPONSE_ERR };
 
 enum envStates { PYTHON, PHP, METHOD_GET, METHOD_POST };
@@ -46,10 +46,19 @@ class CGI {
 
     bool handleCGI(void);
     int  buildResponse(int pipeReadFd);
+    int  onExit(int status);
+    int  abort(int statusCode);
+    void terminate(void);
     bool isCGIRequest(const HttpRequest &request);
     void init(HttpRequest *request, int clientFd, int epfd, int sid, const t_config *config);
     void reset();
     void flushWriteBuffer(void);
+    void closePostPipe(void);
+
+    // state
+    bool isActive(void) const;
+    bool awaitingExit(void) const;
+    bool timedOut(time_t now) const;
 
     // getters
     unsigned int       getIdentifier() const;
@@ -90,6 +99,10 @@ class CGI {
     time_t                           _lastProgressTime;
     int                              _postRegisteredFd;
     int                              _readRegisteredFd;
+    bool                             _active;      // child started, response not yet built
+    bool                             _outputDone;  // EOF read on the child's stdout
+    bool                             _exited;      // child reaped, _exitStatus is valid
+    int                              _exitStatus;
 
     // setters //Fix: these are private so they are not setters but initializers? rename accordingly
     void setEnv(int type, int state);
@@ -109,7 +122,10 @@ class CGI {
     bool redirectIO(void);
     bool spawnProcess(void);
     bool addPipeToEpoll(void);
-    void errHandler(int fd, errPosition pos);
+    void closeReadPipe(void);
+    void killChild(void);
+    void recordExit(int status);
+    int  finalize(void);
 };
 
 std::string parsePathInfo(const std::string &_uri, const std::string &scriptName);

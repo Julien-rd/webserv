@@ -18,6 +18,7 @@ class ServerManager {
     bool init(void);
     void timeoutClients(void);
     void loopReadyEvents(void);
+    int  pollTimeout(void) const;
     int  matchClientToServer(int fd);
 
   private:
@@ -38,7 +39,10 @@ class ServerManager {
     std::map<int, int>    _clientToServerMap;
     // Key: the fd of the client. Value: the client
     std::map<int, Client> _clients;
+    // True while a CGI has closed its stdout but has not been reaped yet
+    bool                  _cgiAwaitingExit;
 
     void addServerToMaps(int serverSocket, Server &server);
+    void superviseCGIs(void);
     void startServers(void);
 };

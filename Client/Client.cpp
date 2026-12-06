@@ -36,15 +36,30 @@ void Client::init(int epfd, const t_config *config, const int sid, const int cli
     setLastActivity();
 }
 
-int Client::prepareSendCGI(int pipeReadFd) {
-    int status = _CGI.buildResponse(pipeReadFd);
-    if (status == RESPONSE_PENDING)
-        return RESPONSE_PENDING;
+void Client::handleCGIOutput(int pipeReadFd) {
+    if (_CGI.buildResponse(pipeReadFd) != RESPONSE_PENDING)
+        queueCGIResponse();
+}
+
+void Client::handleCGIExit(int status) {
+    if (_CGI.onExit(status) != RESPONSE_PENDING)
+        queueCGIResponse();
+}
+
+void Client::abortCGI(int statusCode) {
+    _CGI.abort(statusCode);
+    queueCGIResponse();
+}
+
+void Client::queueCGIResponse(void) {
     _fullResponse = _CGI.getResponse().getFullResponse();
     _responseSize = _fullResponse.size();
-    updateEpoll(EPOLLIN | EPOLLOUT); //fix: this can fail?
+    _response.setConnection(_CGI.getResponse().keepConnection());
     _CGI.reset();
-    return status;
+    // Drop the request this CGI answered; keep anything pipelined behind it.
+    _recvBuffer.erase(0, _bytesRead);
+    _bytesRead = 0;
+    updateEpoll(EPOLLIN | EPOLLOUT);  // fix: this can fail?
 }
 
 // Client::Client(const Client &obj)
@@ -137,7 +152,7 @@ bool Client::updateEpoll(const unsigned int &event) {
 }
 
 bool Client::parsePending() {
-    if (_responseSize > 0 || recvBufferIsParsed() == true)
+    if (_responseSize > 0 || _CGI.isActive() || recvBufferIsParsed() == true)
         return true;
     if (_request.parseHttpRequest(_recvBuffer, _bytesRead) == 1) {
         if (_request.getStatusCode() == 0)

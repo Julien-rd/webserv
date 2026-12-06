@@ -17,7 +17,7 @@ class Poller : public Error {
     ~Poller(void);
 
     bool createEpoll(void);
-    int  epollWait(void);
+    int  epollWait(int timeoutMs);
 
     std::vector<epoll_event> &getTriggeredEventsRef(void);
     int                      &getReadyEventsCountRef(void);

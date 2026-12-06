@@ -112,7 +112,7 @@ int main(int argc, char **argv) {
 
     while (serverRunning) {
         try {
-            poller.epollWait();
+            poller.epollWait(serverManager.pollTimeout());
             serverManager.loopReadyEvents();
         } catch (std::exception &e) {
             log(Level::ERROR, e.what());

@@ -10,6 +10,7 @@ void CGIResponse::init(size_t CGIResponseLen, const t_config *config, const int 
 }
 
 void CGIResponse::reset() {
+    HttpResponse::reset();  // also clears _response/_responseBody left over from the last CGI
     _CGIResponseLen = 0;
     _CGIResponseStr.erase();
 }
