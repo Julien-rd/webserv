@@ -228,6 +228,9 @@ void parseCGIConfig(const Args &args, t_location &location) {
     expectArgs(args, 2, 2, "cgi_config .extension /path/to/interpreter;");
     if (args[0].size() < 2 || args[0][0] != '.' || args[0].find('/') != std::string::npos)
         throw std::runtime_error("cgi_config: '" + args[0] + "' is not an extension like .py");
+    if (args[1].find('/') == std::string::npos)
+        throw std::runtime_error("cgi_config: '" + args[1] +
+                                 "' must be a path like /usr/bin/python3 (PATH is not searched)");
     if (location.cgi.count(args[0]))
         throw std::runtime_error("cgi_config: " + args[0] + " is configured twice");
     location.cgi[args[0]] = args[1];

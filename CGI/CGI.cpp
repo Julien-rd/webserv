@@ -84,6 +84,31 @@ bool CGI::timedOut(time_t now) const {
     return _active && now - _lastProgressTime >= static_cast<time_t>(_timeout);
 }
 
+// The child runs in the script's directory, so an interpreter path relative to the directory
+// webserv runs in is rewritten relative to the script's: "tools/x" from "www/cgi/" becomes
+// "../../tools/x". Not possible when that directory is absolute or contains "..".
+static bool rebaseFromDir(const std::string &dir, std::string &path) {
+    if (path.empty() || path[0] == '/')
+        return true;
+    if (dir.empty() || dir[0] == '/')
+        return false;
+    std::string up;
+    size_t      i = 0;
+    while (i < dir.size()) {
+        size_t end = dir.find('/', i);
+        if (end == std::string::npos)
+            end = dir.size();
+        std::string segment = dir.substr(i, end - i);
+        if (segment == "..")
+            return false;
+        if (!segment.empty() && segment != ".")
+            up += "../";
+        i = end + 1;
+    }
+    path = up + path;
+    return true;
+}
+
 /**
  * @brief Starts the script of a route() result. Returns 0 once the child runs, otherwise
  *        the HTTP status to answer with (502 if the interpreter is missing, 500 otherwise).
@@ -103,6 +128,11 @@ int CGI::start(const UriResult &route, const std::vector<std::string> &extraEnv)
     size_t slash = route.path.rfind('/');
     _scriptDir = slash == std::string::npos ? "." : route.path.substr(0, slash + 1);
     _scriptFile = route.path.substr(slash + 1);
+    if (!rebaseFromDir(_scriptDir, _interpreter)) {
+        log(Level::WARNING, "CGI interpreter " + route.interpreter +
+                                " is relative but the script directory is not: use an absolute path");
+        return 502;
+    }
     buildEnv(route, extraEnv);
     if (!pipeIO())
         return 500;

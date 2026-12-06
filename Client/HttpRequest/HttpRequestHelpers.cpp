@@ -133,12 +133,7 @@ bool HttpRequest::validMethod() {
         _statusCode = 501;
         return false;
     }
-    if(!(_method == "GET" || _method == "POST" || _method == "DELETE")){
-        log(Level::WARNING, "method not supported");
-        _statusCode = 405;
-        return false;
-    }
-    return true;
+    return true;  // known but not implemented (PUT, HEAD, ...): 405 in resolveTarget()
 }
 
 bool HttpRequest::validUri() {

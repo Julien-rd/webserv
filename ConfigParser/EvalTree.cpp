@@ -306,8 +306,15 @@ static void checkPaths(const t_server &server) {
         for (std::map<std::string, std::string>::const_iterator it = location.cgi.begin();
              it != location.cgi.end();
              ++it)
+        {
             warnIf(access(it->second.c_str(), X_OK) != 0,
                    "cgi_config " + it->first + ": " + it->second + " is not executable");
+            warnIf(it->second[0] != '/' && (dir.empty() || dir[0] == '/' ||
+                                            dir.find("..") != std::string::npos),
+                   "cgi_config " + it->first + ": " + it->second +
+                       " is relative, but location " + location.name +
+                       "'s directory is not: CGIs will answer 502, use an absolute path");
+        }
     }
 }
 

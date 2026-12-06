@@ -23,7 +23,10 @@ void CGI::buildEnv(const UriResult &route, const std::vector<std::string> &extra
     // php-cgi needs SCRIPT_FILENAME and REDIRECT_STATUS (cgi.force_redirect).
     _env.push_back("SCRIPT_FILENAME=" + _scriptFile);
     _env.push_back("REDIRECT_STATUS=200");
-    _env.push_back("PATH_INFO=" + route.pathInfo);
+    // PATH_INFO is the path after the script name (/cgi-bin/env.py/extra -> /extra). Without
+    // one it is the script's own path, as the subject asks ("full path as PATH_INFO"): the 42
+    // cgi_tester refuses an empty PATH_INFO.
+    _env.push_back("PATH_INFO=" + (route.pathInfo.empty() ? route.scriptName : route.pathInfo));
     _env.push_back("QUERY_STRING=" + request.getQuery());
     _env.push_back("DOCUMENT_ROOT=" + (location.alias.empty() ? location.root : location.alias));
     if (!request.getBody().empty() || request.getMethod() == "POST")

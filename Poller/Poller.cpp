@@ -3,6 +3,7 @@
 #include "../Logger/Logger.hpp"
 #include "../Utils/Fd.hpp"
 
+#include <cerrno>
 #include <unistd.h>
 
 #define MAX_EVENTS 2048

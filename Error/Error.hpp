@@ -1,15 +1,13 @@
 #pragma once
+
+// Errors of the calls that set up the listening sockets. errno is only read for these
+// (socket, setsockopt, bind, listen, epoll_ctl, close), never after read/recv/write/send.
 enum ErrorType {
-    ERR_EPOLL_WAIT,
     ERR_SOCKET,
-    ERR_ACCEPT,
-    ERR_FCNTL,
     ERR_SETSOCKOPT,
-    ERR_EPOLL_CREATE,
     ERR_EPOLL_CTL,
     ERR_BIND,
     ERR_LISTEN,
-    ERR_RECV,
     ERR_CLOSE
 };
 

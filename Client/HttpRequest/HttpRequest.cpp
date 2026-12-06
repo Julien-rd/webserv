@@ -457,6 +457,13 @@ bool HttpRequest::resolveTarget() {
     _server = findServer(*_group, host == _headers.end() ? "" : host->second);
     _location = findLocation(*_server, _uriData.path);
     _clientMaxBody = _location->clientMaxBody;
+    // Known methods webserv does not implement: 405 once the location is known, so that the
+    // Allow header lists what this location accepts.
+    if (_method != "GET" && _method != "POST" && _method != "DELETE") {
+        log(Level::INFO, "method " + _method + " is not implemented");
+        _statusCode = 405;
+        return false;
+    }
     return true;
 }
 
