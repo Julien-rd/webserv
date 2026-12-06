@@ -31,12 +31,13 @@ ServerManager::ServerManager(const t_serverManagerContext &context)
         , _cgiAwaitingExit(false) {}
 
 ServerManager::~ServerManager(void) {
-    for (std::map<int, Client>::iterator it = _clients.begin(); it != _clients.end(); ++it)
+    for (std::map<int, Client>::iterator it = _clients.begin(); it != _clients.end(); ++it) {
         it->second.getCGI().terminate();
-    for (std::map<int, Server>::iterator it = _servers.begin(); it != _servers.end(); it++) {
-        it->second.closeClientFds();
-        close(it->first);
+        if (it->second.getFd() != -1)
+            close(it->second.getFd());
     }
+    for (std::map<int, Server>::iterator it = _servers.begin(); it != _servers.end(); it++)
+        close(it->first);
 }
 
 void ServerManager::addServerToMaps(int serverSocket, Server &server) {
@@ -128,6 +129,8 @@ void ServerManager::superviseCGIs(void) {
         }
     }
     time_t now = time(NULL);
+    for (std::map<int, Server>::iterator it = _servers.begin(); it != _servers.end(); ++it)
+        it->second.resumeListening(now);
     _cgiAwaitingExit = false;
     for (std::map<int, Client>::iterator it = _clients.begin(); it != _clients.end(); ++it) {
         CGI &cgi = it->second.getCGI();

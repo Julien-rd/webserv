@@ -5,7 +5,7 @@ CXX = c++
 CXXFLAGS = -Wall -Wextra -Werror -MMD -MP -std=c++98 -pedantic -g #-fsanitize=address,undefined,bounds,float-divide-by-zero
 
 SOURCES = main.cpp
-CLASS_SOURCES = Error/Error.cpp \
+CLASS_SOURCES = Error/Error.cpp Utils/Fd.cpp \
 				Poller/Poller.cpp \
 				Logger/Logger.cpp \
 				ServerManager/ServerManager.cpp \

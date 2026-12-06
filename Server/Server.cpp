@@ -1,8 +1,12 @@
 #include "Server.hpp"
 
 #include "../Error/Error.hpp"
+#include "../Logger/Logger.hpp"
+#include "../Utils/Fd.hpp"
 #include "../Utils/Macros.hpp"
 
+#include <cstring>
+#include <ctime>
 #include <exception>
 #include <fcntl.h>
 #include <iostream>
@@ -22,7 +26,8 @@ Server::Server(t_serverContext context)
         , _clientToServerMap(context.clientToServerMap)
         , _clients(context.clients)
         , _serverSocket(-1)
-        , _addrInfo(NULL) {}
+        , _addrInfo(NULL)
+        , _pausedSince(0) {}
 
 Server::Server(const Server &obj)
         : _config(obj._config)
@@ -32,7 +37,8 @@ Server::Server(const Server &obj)
         , _clientToServerMap(obj._clientToServerMap)
         , _clients(obj._clients)
         , _serverSocket(obj._serverSocket)
-        , _addrInfo(NULL) {}
+        , _addrInfo(NULL)
+        , _pausedSince(obj._pausedSince) {}
 
 Server::~Server(void) {
     if (_addrInfo)
@@ -92,9 +98,12 @@ void Server::closeConnection(int clientFd) {
     return;
 }
 
-void Server::setToNonBlocking(int socketFd) {
-    if (fcntl(socketFd, F_SETFL, FD_CLOEXEC | O_NONBLOCK) == -1)
-        error_msg(ERR_FCNTL);  // Fix: file descriptor needs to be closed after this
+bool Server::setToNonBlocking(int socketFd) {
+    if (fcntl(socketFd, F_SETFL, O_NONBLOCK) == -1) {
+        log(Level::WARNING, "fcntl(O_NONBLOCK) failed on a client socket");
+        return false;
+    }
+    return true;
 }
 
 void Server::initServerSocket(void) {
@@ -103,6 +112,7 @@ void Server::initServerSocket(void) {
         error_msg(ERR_SOCKET);
         throw std::exception();
     }
+    trackFd(_serverSocket);
     int opt = 1;
     if (setsockopt(_serverSocket, SOL_SOCKET, SO_REUSEADDR, &opt, sizeof(opt)) == -1) {
         error_msg(ERR_SETSOCKOPT);
@@ -165,47 +175,73 @@ int Server::start(void) {
     return _serverSocket;
 }
 
-int Server::checkClientCap(void) { return 0; } // TODO: incomplete
-
 void Server::newClient(int clientFd) {
+    trackFd(clientFd);
+    if (!setToNonBlocking(clientFd)) {
+        close(clientFd);
+        return;
+    }
     updateClientsMap(ADD, clientFd);
-    setToNonBlocking(clientFd);
     addSocketToEpoll(clientFd);
     std::stringstream ss;
     ss << "Server " << _sid << " accepted a new Client " << clientFd;
     log(Level::INFO, ss.str());
 }
 
+// Accepts every pending connection. errno is not inspected: -1 simply ends the loop.
+// If even the first accept() fails although epoll reported the socket readable, the
+// process is most likely out of file descriptors (EMFILE); the socket would stay
+// readable and the loop would spin, so the listener is paused for a second instead.
+// It is also paused while max_clients connections are open.
 void Server::handleServerEvent(void) {
-    int clientFd;
-
-    while (true) {
-        clientFd = accept(_serverSocket, NULL, NULL);
-        if (clientFd == -1) {
-            if (errno == EAGAIN || errno == EWOULDBLOCK) {
-                return;
-            } else {
-                error_msg(ERR_ACCEPT);
-                return;
-            }
+    for (int accepted = 0;; ++accepted) {
+        if (_clients.size() >= _config.maxClients) {
+            pauseListening();
+            return;
         }
-        if (checkClientCap() == ERR) { // TODO: incomplete
-            close(clientFd);
+        int clientFd = accept(_serverSocket, NULL, NULL);
+        if (clientFd == -1) {
+            if (accepted == 0)
+                pauseListening();
             return;
         }
         newClient(clientFd);
     }
 }
 
+void Server::pauseListening(void) {
+    if (_pausedSince)
+        return;
+    struct epoll_event ev;
+    std::memset(&ev, 0, sizeof(ev));
+    ev.events = 0;
+    ev.data.fd = _serverSocket;
+    if (epoll_ctl(_epfd, EPOLL_CTL_MOD, _serverSocket, &ev) == 0) {
+        _pausedSince = time(NULL);
+        log(Level::WARNING, "accept() failed or client limit reached: pausing the listener");
+    }
+}
+
+// Called once per loop iteration by ServerManager.
+void Server::resumeListening(time_t now) {
+    if (!_pausedSince || now <= _pausedSince || _clients.size() >= _config.maxClients)
+        return;
+    struct epoll_event ev;
+    std::memset(&ev, 0, sizeof(ev));
+    ev.events = EPOLLIN;
+    ev.data.fd = _serverSocket;
+    if (epoll_ctl(_epfd, EPOLL_CTL_MOD, _serverSocket, &ev) == 0)
+        _pausedSince = 0;
+}
+
+// One recv() per call. -1 (error) and 0 (peer closed) both end the connection;
+// errno is never looked at after recv().
 bool Server::recvClientEvent(Client &client) {
     std::string recvBuffer(BUFFER_SIZE, '\0');
     ssize_t     bytesRead = recv(client.getFd(), &recvBuffer[0], BUFFER_SIZE, 0);
 
-    if (bytesRead <= 0) {
-        if (bytesRead == -1)
-            error_msg(ERR_RECV); //fix: log
+    if (bytesRead <= 0)
         return false;
-    }
     recvBuffer.resize(bytesRead);
     return client.parseRecvBuffer(recvBuffer);
 }
@@ -217,17 +253,23 @@ void Server::handleClientEvent(int clientFd, unsigned int event) {
         return closeConnection(clientFd);
     client.setLastActivity();
 
+    // Exactly one I/O call per client per epoll_wait: finish sending the queued response
+    // first (one send()), otherwise read (one recv()). The other direction is served on the
+    // next wakeup, epoll is level-triggered so nothing is lost.
+    if ((event & EPOLLOUT) && client.hasPendingResponse()) {
+        if (client.sendResponse() == false)
+            return closeConnection(clientFd);
+        if (client.parsePending() == false)  // a pipelined request may already be buffered
+            return closeConnection(clientFd);
+        return;
+    }
     if (event & EPOLLIN) {
         if (recvClientEvent(client) == false)
             return closeConnection(clientFd);
+        return;
     }
-    if (event & EPOLLOUT) {
-        if (client.sendResponse() == false)
-            return closeConnection(clientFd);
-
-        if (client.parsePending() == false)
-            return closeConnection(clientFd);
-    }
+    if ((event & EPOLLOUT) && client.sendResponse() == false)  // nothing queued: back to EPOLLIN
+        return closeConnection(clientFd);
 }
 
 int Server::getIdentifier(void) const { return _sid; }

@@ -3,6 +3,7 @@
 #include "../Client/HttpRequest/HttpRequest.hpp"
 #include "../Logger/Logger.hpp"
 #include "../Utils/Macros.hpp"
+#include "../Utils/Fd.hpp"
 #include "CGIResponse.hpp"
 
 #include <cerrno>
@@ -130,61 +131,51 @@ bool CGI::initCGI(void) {  // fix: would be nice to add a little map with extens
     return true;
 }
 
-bool CGI::pipeIO(void) {  // Fix: This might leak. Make smart adjustments to if/else to execute
-                          // functions that dont depend on each other
+// Our ends of the pipes are non-blocking (fcntl F_SETFL O_NONBLOCK only). Nothing is marked
+// close-on-exec: the child closes every inherited descriptor itself (see spawnProcess()).
+bool CGI::pipeIO(void) {
+    _pipeFd[0] = -1;
+    _pipeFd[1] = -1;
+    _postPipeFd[0] = -1;
+    _postPipeFd[1] = -1;
     if (pipe(_pipeFd) == -1) {
         log(Level::WARNING, "CGI pipe failed");
         return false;
     }
-    if (fcntl(_pipeFd[0], F_SETFD, FD_CLOEXEC) == -1) {
-        log(Level::WARNING, "CGI fcntl failed");
-        return false;
-    }
+    trackFd(_pipeFd[0]);
+    trackFd(_pipeFd[1]);
     if (fcntl(_pipeFd[0], F_SETFL, O_NONBLOCK) == -1) {
         log(Level::WARNING, "CGI fcntl failed");
+        closePipes();
         return false;
     }
-    if (fcntl(_pipeFd[1], F_SETFD, FD_CLOEXEC) == -1) {
+    // stdin pipe for every request: a GET child reads EOF instead of the server's terminal.
+    if (pipe(_postPipeFd) == -1) {
+        log(Level::WARNING, "CGI stdin pipe failed");
+        closePipes();
+        return false;
+    }
+    trackFd(_postPipeFd[0]);
+    trackFd(_postPipeFd[1]);
+    if (fcntl(_postPipeFd[1], F_SETFL, O_NONBLOCK) == -1) {
         log(Level::WARNING, "CGI fcntl failed");
+        closePipes();
         return false;
-    }
-    if (_request->getMethod() == "POST") {
-        if (_readRegisteredFd != -1) {
-            epoll_ctl(_epfd, EPOLL_CTL_DEL, _readRegisteredFd, NULL);
-            close(_readRegisteredFd);
-            _readRegisteredFd = -1;
-        }
-        if (_postRegisteredFd != -1) {
-            epoll_ctl(_epfd, EPOLL_CTL_DEL, _postRegisteredFd, NULL);
-            close(_postRegisteredFd);
-            _postRegisteredFd = -1;
-        }
-        if (pipe(_postPipeFd) == -1) {
-            log(Level::WARNING, "CGI post pipe failed");
-            return false;
-        }
-        if (fcntl(_postPipeFd[0], F_SETFD, FD_CLOEXEC) == -1) {
-            log(Level::WARNING, "CGI fcntl failed");
-            return false;
-        }
-        // if (fcntl(_postPipeFd[0], F_SETFL, O_NONBLOCK) == -1) {
-        //     log(Level::WARNING, "CGI fcntl failed");
-        //     return false;
-        // }
-        if (fcntl(_postPipeFd[1], F_SETFD, FD_CLOEXEC) == -1) {
-            log(Level::WARNING, "CGI fcntl failed");
-            return false;
-        }
-        if (fcntl(_postPipeFd[1], F_SETFL, O_NONBLOCK) == -1) {
-            log(Level::WARNING, "CGI fcntl failed");
-            return false;
-        }
     }
     return true;
 }
 
-// Only called on EPOLLOUT, so the pipe has room: no errno check after write() (forbidden by the
-// subject). A failed or zero-byte write means the child stopped reading: give up on the body.
+void CGI::closePipes(void) {
+    for (int i = 0; i < 2; ++i) {
+        if (_pipeFd[i] != -1)
+            close(_pipeFd[i]);
+        if (_postPipeFd[i] != -1)
+            close(_postPipeFd[i]);
+        _pipeFd[i] = -1;
+        _postPipeFd[i] = -1;
+    }
+}
+
 void CGI::flushWriteBuffer(void) {
     if (_postRegisteredFd == -1)
         return;
@@ -227,21 +218,14 @@ bool CGI::spawnProcess(void) {
         return false;
     }
     if (_pid == 0) {
-        if (_request->getMethod() == "POST") {
-            if (dup2(_postPipeFd[0], STDIN_FILENO) == -1) {
-                log(Level::WARNING, "dup2() failed for post pipe");
-                _exit(1);
-            }
-            if (_postPipeFd[1] != -1)
-                close(_postPipeFd[1]);
-        }
-        if (_pipeFd[0] != -1)
-            close(_pipeFd[0]);
-        if (_epfd != -1)
-            close(_epfd);
-        if (_clientFd != -1)
-            close(_clientFd);
-        redirectIO();
+        // Child: stdin <- body pipe (POST) or /dev/null-like empty stdin, stdout -> our pipe.
+        if (_postPipeFd[0] != -1 && dup2(_postPipeFd[0], STDIN_FILENO) == -1)
+            _exit(1);
+        if (dup2(_pipeFd[1], STDOUT_FILENO) == -1)
+            _exit(1);
+        for (int fd = 3; fd <= highestFd(); ++fd)  // sockets, epoll, other CGIs' pipes
+            close(fd);
+        signal(SIGPIPE, SIG_DFL);  // the server ignores SIGPIPE; SIG_IGN survives execve()
         execute();
     } else {
         // From here on the child exists: it is killed by killChild() and reaped by
@@ -252,14 +236,18 @@ bool CGI::spawnProcess(void) {
         _exited = false;
         _exitStatus = 0;
         time(&_lastProgressTime);
-        if (_pipeFd[1] != -1)
-            close(_pipeFd[1]);
-        if (_request->getMethod() == "POST") {
-            close(_postPipeFd[0]);
+        close(_pipeFd[1]);
+        close(_postPipeFd[0]);
+        _pipeFd[1] = -1;
+        _postPipeFd[0] = -1;
+        _writeOffset = 0;
+        _writeTotal = _request->getBody();
+        if (_writeTotal.empty()) {
+            close(_postPipeFd[1]);  // nothing to send: the child reads EOF at once
+        } else {
             _postRegisteredFd = _postPipeFd[1];
-            _writeOffset = 0;
-            _writeTotal = _request->getBody();
             struct epoll_event ev;
+            std::memset(&ev, 0, sizeof(ev));
             ev.events = EPOLLOUT;
             ev.data.u64 = (static_cast<uint64_t>(_CGIIdentifier) << 32) |
                           (static_cast<uint64_t>(_clientFd) << 16) |
@@ -272,6 +260,7 @@ bool CGI::spawnProcess(void) {
                 return false;
             }
         }
+        _postPipeFd[1] = -1;
         if (!addPipeToEpoll()) {
             close(_pipeFd[0]);
             return false;
@@ -291,16 +280,6 @@ bool CGI::addPipeToEpoll(void) {
         return false;
     }
     _readRegisteredFd = _pipeFd[0];
-    return true;
-}
-
-bool CGI::redirectIO(void) {
-
-    if (dup2(_pipeFd[1], STDOUT_FILENO) == -1) {
-        log(Level::WARNING, "dup2() failed in CGI");
-        return false;
-    }
-    close(_pipeFd[1]);
     return true;
 }
 

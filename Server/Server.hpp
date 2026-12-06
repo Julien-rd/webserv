@@ -25,9 +25,9 @@ class Server : public Error {
     Server(const Server &obj);
     ~Server(void);
 
-    int  checkClientCap(void);
     void closeConnection(int clientFd);
     void handleServerEvent(void);
+    void resumeListening(time_t now);
 
     void handleClientEvent(int clientFd, unsigned int event);
     bool recvClientEvent(Client &client);
@@ -53,12 +53,14 @@ class Server : public Error {
     /* Server's own attributes */
     int       _serverSocket;
     addrinfo *_addrInfo;
+    time_t    _pausedSince;  // 0 while accepting; see pauseListening()
 
     void initServerSocket(void);
     void setServerSockAddr(void);
     void addSocketToEpoll(int socketFd);
     void bindAndListen(void);
-    void setToNonBlocking(int socketFd);
+    bool setToNonBlocking(int socketFd);
+    void pauseListening(void);
     void updateClientsMap(e_mapOperation op, const int clientFd);
     void newClient(int clientFd);
 };

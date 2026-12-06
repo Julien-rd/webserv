@@ -119,7 +119,7 @@ class CGI {
     bool scriptFileExists(void) const;
     bool initCGI(void);
     bool pipeIO(void);
-    bool redirectIO(void);
+    void closePipes(void);
     bool spawnProcess(void);
     bool addPipeToEpoll(void);
     void closeReadPipe(void);

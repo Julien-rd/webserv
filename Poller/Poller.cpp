@@ -1,12 +1,13 @@
 #include "Poller.hpp"
 
 #include "../Logger/Logger.hpp"
+#include "../Utils/Fd.hpp"
 
 #include <unistd.h>
 
 #define MAX_EVENTS 2048
 
-Poller::Poller(void) : _epfd(-1) { _triggeredEvents.reserve(MAX_EVENTS); }
+Poller::Poller(void) : _epfd(-1), _readyEventsCount(0) { _triggeredEvents.resize(MAX_EVENTS); }
 
 Poller::~Poller(void) {
     if (_epfd != -1) {
@@ -20,6 +21,7 @@ bool Poller::createEpoll(void) {
         log(Level::ERROR, "epoll_create: " + std::string(strerror(errno)));
         return 1;
     }
+    trackFd(_epfd);
     return 0;
 }
 

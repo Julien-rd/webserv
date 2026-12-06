@@ -21,6 +21,7 @@ class Client {
     bool parseRecvBuffer(std::string &recvBuffer);
     bool parsePending();
     bool sendResponse();
+    bool hasPendingResponse() const;
 
     void init(int epfd, const t_config *config, const int sid, const int clientFd);
     void reset();

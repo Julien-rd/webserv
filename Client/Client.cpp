@@ -119,11 +119,14 @@ bool Client::closeConnection(int reason) {
     return true;
 }
 
+bool Client::hasPendingResponse() const { return _responseSize > 0; }
+
+// One send() per call. -1 and 0 both end the connection (no errno check after send()).
 bool Client::sendResponse() {
-    if (_fullResponse.empty())
-        return true;
+    if (_responseSize == 0)
+        return updateEpoll(EPOLLIN);
     ssize_t n = send(_fd, &_fullResponse[_bytesSent], _responseSize - _bytesSent, 0);
-    if (n == -1)
+    if (n <= 0)
         return false;
     _bytesSent += n;
     if (_bytesSent != _responseSize)
