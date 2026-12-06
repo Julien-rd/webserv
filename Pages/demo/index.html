@@ -25,6 +25,7 @@
 curl http://localhost:8081/                                         # another site, another port
 curl --resolve example.com:8080:127.0.0.1 http://example.com:8080/  # same port, other host name
 curl -H "Host: test.local" http://localhost:8080/                   # same thing with a Host header</code></pre>
+<p>In the browser: <a href="http://example.localhost:8080/">example.localhost:8080</a> and <a href="http://test.localhost:8080/">test.localhost:8080</a> (browsers send <code>*.localhost</code> to 127.0.0.1), and <a href="http://localhost:8081/">localhost:8081</a> for the other port.</p>
 <h2>Body size limit</h2>
 <pre><code>curl -X POST -H "Content-Type: plain/text" --data "short body" http://localhost:8080/limit/                   # 201
 curl -X POST -H "Content-Type: plain/text" --data "BODY IS HERE write something longer than 64 bytes, longer than the limit" http://localhost:8080/limit/   # 413</code></pre>

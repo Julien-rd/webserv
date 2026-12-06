@@ -1,7 +1,15 @@
+# build
 *.o
 *.d
 webserv
 /objects
 .cache/
 compile_commands.json
-Pages/PasswordManager/database
+__pycache__/
+
+# local tool settings
+.claude/
+
+# runtime data (each folder has its own .gitignore that keeps the folder itself)
+#   Pages/demo/uploads/            files uploaded to the demo site
+#   Pages/PasswordManager/database/  registered users, sessions, avatars
