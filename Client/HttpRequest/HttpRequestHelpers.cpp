@@ -43,35 +43,35 @@ void HttpRequest::trim() {
 bool HttpRequest::isTooLong(size_t pending) {
     switch (_currentState) {
     case METHOD:
-        if (_method.size() >= MAX_METHOD_LEN || pending > MAX_METHOD_LEN - _method.size()) {
+        if (_method.size() > MAX_METHOD_LEN || pending > MAX_METHOD_LEN - _method.size()) {
             _statusCode = 501;
             log(Level::WARNING, "isTooLong: METHOD");
             return true;
         }
         break;
     case URI:
-        if (_uri.size() >= MAX_URI_LEN || pending > MAX_URI_LEN - _uri.size()) {
+        if (_uri.size() > MAX_URI_LEN || pending > MAX_URI_LEN - _uri.size()) {
             _statusCode = 414;
             log(Level::WARNING, "isTooLong: URI");
             return true;
         }
         break;
     case HTTP_VERSION:
-        if (_httpVersion.size() >= MAX_HTTP_LEN || pending > MAX_HTTP_LEN - _httpVersion.size()) {
+        if (_httpVersion.size() > MAX_HTTP_LEN || pending > MAX_HTTP_LEN - _httpVersion.size()) {
             _statusCode = 400;
             log(Level::WARNING, "isTooLong: HTTP_VERSION");
             return true;
         }
         break;
     case FIELD_NAME:
-        if (_fieldName.size() >= MAX_FIELD_LEN || pending > MAX_FIELD_LEN - _fieldName.size()) {
+        if (_fieldName.size() > MAX_FIELD_LEN || pending > MAX_FIELD_LEN - _fieldName.size()) {
             _statusCode = 431;
             log(Level::WARNING, "isTooLong: FIELD_NAME");
             return true;
         }
         break;
     case FIELD_VALUE:
-        if (_fieldValue.size() >= MAX_FIELD_LEN || pending > MAX_FIELD_LEN - _fieldValue.size()) {
+        if (_fieldValue.size() > MAX_FIELD_LEN || pending > MAX_FIELD_LEN - _fieldValue.size()) {
             _statusCode = 431;
             log(Level::WARNING, "isTooLong: FIELD_VALUE");
             return true;
@@ -142,17 +142,12 @@ bool HttpRequest::validMethod() {
 }
 
 bool HttpRequest::validUri() {
-    if (_uri.size() > 4096) {
+    if (_uri.size() > MAX_URI_LEN) {
         log(Level::WARNING, "invalid URI");
         _statusCode = 414;
         return false;
     }
-    if (_uri.find("#") != std::string::npos) {
-        log(Level::WARNING, "invalid URI");
-        _statusCode = 400;
-        return false;
-    }
-    if (_uri.find("//") != std::string::npos) {
+    if (_uri.empty() || _uri.find("#") != std::string::npos) {
         log(Level::WARNING, "invalid URI");
         _statusCode = 400;
         return false;
@@ -175,7 +170,8 @@ bool HttpRequest::validateURIPath(std::string &path) {
         return false;
     }
     for (std::string::iterator it = path.begin(); it != path.end(); ++it) {
-        if (*it < 33 || *it > 126) {
+        unsigned char c = static_cast<unsigned char>(*it);
+        if (c < 0x20 || c == 0x7f) {  // control characters (spaces and UTF-8 are fine)
             log(Level::WARNING, "invalid URI");
             return false;
         }
@@ -205,12 +201,11 @@ bool HttpRequest::validHttpsVersion() {
 }
 
 bool HttpRequest::hasHostHeader() {
-    if (_httpVersion == "HTTP/1.0")
+    if (_httpVersion == "HTTP/1.0" || _headers.count("host"))
         return true;
-    std::map<std::string, std::string>::iterator it = _headers.find("host");
-    if (it == _headers.end())
-        return false;
-    return true;
+    log(Level::WARNING, "HTTP/1.1 request without Host header");
+    _statusCode = 400;
+    return false;
 }
 
 bool HttpRequest::hasContentLength() {
@@ -252,6 +247,7 @@ bool HttpRequest::isChunked() {
         return true;
     if (_httpVersion == "HTTP/1.0") {
         log(Level::WARNING, "transfer encoding not supported by http 1.0 .");
+        _statusCode = 400;
         return false;
     }
     if (it->second == "chunked") {
@@ -260,21 +256,45 @@ bool HttpRequest::isChunked() {
         return true;
     }
     log(Level::WARNING, "Unknown transfer-encoding type .");
+    _statusCode = 501;
     return false;
 }
 
+// Body framing is the same for every method: a GET or DELETE with a body has it read
+// (and ignored) instead of having it parsed as the next request.
 bool HttpRequest::validateMandatoryHeaders() {
-    if (_method == "POST") {
-        if (isChunked() == false)
+    if (hasHostHeader() == false || isChunked() == false || hasContentLength() == false)
+        return false;
+    bool bodyFollows = _currentState == BODY_CHUNKED || _contentLength > 0;
+    std::map<std::string, std::string>::const_iterator expect = _headers.find("expect");
+    if (bodyFollows && expect != _headers.end() && _httpVersion == "HTTP/1.1") {
+        std::string value = expect->second;
+        for (size_t i = 0; i < value.size(); ++i)
+            value[i] = static_cast<char>(tolower(static_cast<unsigned char>(value[i])));
+        if (value != "100-continue") {
+            _statusCode = 417;
             return false;
-        return (hasHostHeader() && hasContentLength());
+        }
+        _expectContinue = true;  // body size is acceptable: tell the client to send it
     }
-    _currentState = METHOD;
-    _parsingDone = true;
-    return (hasHostHeader());
+    return true;
 }
 
-void HttpRequest::init(unsigned int clientMaxBody) { _clientMaxBody = clientMaxBody; }
+void HttpRequest::init(const t_listenGroup *group) {
+    _group = group;
+    reset();
+}
+
+bool HttpRequest::isEmpty() const {
+    return _currentState == METHOD && _method.empty() && !_parsingDone;
+}
+
+bool HttpRequest::takeContinue() {
+    if (!_expectContinue || _parsingDone)
+        return false;
+    _expectContinue = false;
+    return true;
+}
 
 void HttpRequest::reset() {
     _currentState = METHOD;
@@ -291,9 +311,12 @@ void HttpRequest::reset() {
     _buffer.clear();
     _bytesNeeded = 0;
     _chunkedBodyState = BYTES;
+    _uriData.raw.clear();
     _uriData.path.clear();
-    _uriData.pathInfo.clear();
     _uriData.query.clear();
-    _uriData.extension.clear();
     _headerBytes = 0;
+    _server = _group ? _group->servers[0] : NULL;
+    _location = NULL;
+    _clientMaxBody = _server ? _server->defaults.clientMaxBody : 0;
+    _expectContinue = false;
 }

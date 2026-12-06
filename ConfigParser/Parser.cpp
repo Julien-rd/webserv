@@ -1,40 +1,42 @@
 #include "Parser.hpp"
 
 #include "../Logger/Logger.hpp"
+#include "../Utils/Macros.hpp"
 
-#include <cstddef>
-#include <cstdio>
 #include <exception>
-#include <vector>
 
 void freeTree(Node *node) {
-    for (unsigned int i = 0; i < node->content.size(); ++i)
+    for (size_t i = 0; i < node->content.size(); ++i)
         freeTree(node->content[i]);
     delete node;
 }
 
-void setDefault(t_config &config) {
+static void setDefaults(t_config &config) {
     config.serverFlag = false;
     config.locationFlag = false;
-    config.clientsPerServer = 1024;
     config.maxClients = 1024;
-    config.clientTimeout = 50;
-    config.logLvl = Level::DEFAULT;
+    config.clientTimeout = 60;
+    config.cgiTimeout = DEFAULT_CGI_TIMEOUT;
+    config.logLvl = Level::INFO;
+    config.servers.clear();
+    config.listenGroups.clear();
 }
 
+// Returns true on error (the message is already logged).
 bool parseConfigFile(t_config &config, const char *fileName) {
     Node *tree = NULL;
-    setDefault(config);
+    setDefaults(config);
     try {
         Tokenizer stream(fileName);
         tree = parseTree(stream);
         evalTree(tree, config);
-        if (tree)
-            freeTree(tree);
+        freeTree(tree);
+        tree = NULL;
+        validateConfig(config);
     } catch (std::exception &e) {
         if (tree)
             freeTree(tree);
-        log(Level::ERROR, e.what());
+        log(Level::ERROR, std::string(fileName) + ": " + e.what());
         return true;
     }
     return false;

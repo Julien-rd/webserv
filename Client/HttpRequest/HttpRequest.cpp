@@ -1,5 +1,6 @@
 #include "HttpRequest.hpp"
 
+#include "../../ConfigParser/Parser.hpp"
 #include "../../Logger/Logger.hpp"
 #include "../../Utils/Macros.hpp"
 
@@ -7,18 +8,6 @@
 #include <sstream>
 #include <string>
 #include <vector>
-
-HttpRequest::HttpRequest(size_t clientMaxBody)
-        : _currentState(METHOD)
-        , _contentLength(0)
-        , _buffer("")
-        , _chunkedBodyState(BYTES)
-        , _bytesNeeded(0)
-        , _bytesRead(0)
-        , _statusCode(0)
-        , _parsingDone(false)
-        , _clientMaxBody(clientMaxBody)
-        , _headerBytes(0) {}
 
 HttpRequest::HttpRequest()
         : _currentState(METHOD)
@@ -29,8 +18,12 @@ HttpRequest::HttpRequest()
         , _bytesRead(0)
         , _statusCode(0)
         , _parsingDone(false)
-        , _clientMaxBody(2)
-        , _headerBytes(0) {}
+        , _clientMaxBody(0)
+        , _headerBytes(0)
+        , _group(NULL)
+        , _server(NULL)
+        , _location(NULL)
+        , _expectContinue(false) {}
 
 const std::vector<char> &HttpRequest::getBody() const { return _body; }
 
@@ -53,6 +46,10 @@ HttpRequest::HttpRequest(const HttpRequest &obj) {
     _buffer = obj._buffer;
     _bytesNeeded = obj._bytesNeeded;
     _headerBytes = obj._headerBytes;
+    _group = obj._group;
+    _server = obj._server;
+    _location = obj._location;
+    _expectContinue = obj._expectContinue;
 }
 
 const HttpRequest &HttpRequest::operator=(const HttpRequest &obj) {
@@ -77,6 +74,10 @@ const HttpRequest &HttpRequest::operator=(const HttpRequest &obj) {
     _buffer = obj._buffer;
     _bytesNeeded = obj._bytesNeeded;
     _headerBytes = obj._headerBytes;
+    _group = obj._group;
+    _server = obj._server;
+    _location = obj._location;
+    _expectContinue = obj._expectContinue;
     return *this;
 }
 
@@ -97,6 +98,9 @@ int HttpRequest::parseRequestLine(std::string &recvBuffer) {
     size_t max_pos;
     switch (_currentState) {
     case METHOD:
+        skipLeadingNewlines(recvBuffer);
+        if (_bytesRead >= recvBuffer.size())
+            return 0;
         findSeperator(recvBuffer, ' ', pos, max_pos);
         if (brokenSyntax(pos, max_pos))
             return 1;
@@ -238,6 +242,8 @@ int HttpRequest::parseHeaders(std::string &recvBuffer) {
             ++_bytesRead;
             _currentState = BODY;
             log(Level::DEBUG, "Header parsing done.");
+            if (resolveTarget() == false)
+                return 1;
             if (validateMandatoryHeaders() == false)
                 return 1;
             /* fall through */
@@ -416,42 +422,48 @@ bool percentDecode(std::string &encoded, bool isQuery) {
     return true;
 }
 
+// Splits the request target into path and query, decodes and normalises the path.
+// Accepts the absolute form "http://host/path" too (RFC 9112 3.2.2).
 int HttpRequest::parseURIContent(void) {
-    size_t      qmark = _uri.find('?');
-    std::string path = _uri.substr(0, qmark);
+    std::string target = _uri;
+    if (target.compare(0, 7, "http://") == 0) {
+        size_t slash = target.find('/', 7);
+        target = (slash == std::string::npos) ? "/" : target.substr(slash);
+    }
+    size_t      qmark = target.find('?');
+    std::string path = target.substr(0, qmark);
 
-    if (percentDecode(path, false) == false) {
+    _uriData.raw = target;
+    _uriData.query = (qmark != std::string::npos) ? target.substr(qmark + 1) : "";
+    if (percentDecode(path, false) == false || validateURIPath(path) == false) {
         _statusCode = 400;
         return 1;
     }
-    if (validateURIPath(path) == false) {
-        _statusCode = 400;
-        return 1;
-    }
-    _uriData.query = (qmark != std::string::npos) ? _uri.substr(qmark + 1) : "";
-
-    size_t dot = path.rfind('.');
-    size_t lastSlash = path.rfind('/');
-    if (lastSlash == 0) {
-        path.append("/");
-        lastSlash = path.size() - 1;
-    }
-    if (dot != std::string::npos && dot < lastSlash) {
-        size_t extEnd = path.find('/', dot);
-        _uriData.extension = path.substr(dot, extEnd - dot);
-        _uriData.path = path.substr(0, extEnd);
-        _uriData.pathInfo = (extEnd != std::string::npos) ? path.substr(extEnd) : "";
-    } else {
-        if (dot != std::string::npos)
-            _uriData.extension = path.substr(dot);
-        _uriData.path = path;
-    }
-    std::string query = _uriData.query;
-    if (percentDecode(query, true) == false) {
-        _statusCode = 400;
-        return 1;
-    }
-    _uri = _uriData.path;
+    std::string merged;  // "/a//b" -> "/a/b"
+    for (size_t i = 0; i < path.size(); ++i)
+        if (path[i] != '/' || merged.empty() || merged[merged.size() - 1] != '/')
+            merged += path[i];
+    _uriData.path = merged;
+    _uri = merged;
     return 0;
 }
 
+// Called once the header section is complete: the Host header picks the virtual server,
+// the path picks the location, and with it the body size limit for this request.
+bool HttpRequest::resolveTarget() {
+    if (parseURIContent() == 1)
+        return false;
+    std::map<std::string, std::string>::const_iterator host = _headers.find("host");
+    _server = findServer(*_group, host == _headers.end() ? "" : host->second);
+    _location = findLocation(*_server, _uriData.path);
+    _clientMaxBody = _location->clientMaxBody;
+    return true;
+}
+
+void HttpRequest::skipLeadingNewlines(const std::string &recvBuffer) {
+    if (!_method.empty())
+        return;
+    while (_bytesRead < recvBuffer.size() &&
+           (recvBuffer[_bytesRead] == '\r' || recvBuffer[_bytesRead] == '\n'))
+        ++_bytesRead;
+}

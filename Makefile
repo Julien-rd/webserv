@@ -10,12 +10,15 @@ CLASS_SOURCES = Error/Error.cpp Utils/Fd.cpp \
 				Logger/Logger.cpp \
 				ServerManager/ServerManager.cpp \
 				Server/Server.cpp \
+				Session/SessionManager.cpp \
 				CGI/CGI.cpp CGI/CGI_helpers.cpp CGI/CGIResponse.cpp \
 				Client/Client.cpp \
 				Client/HttpRequest/HttpRequest.cpp Client/HttpRequest/HttpRequestGetters.cpp \
 				Client/HttpRequest/HttpRequestHelpers.cpp \
 				Client/HttpResponse/HttpResponse.cpp Client/HttpResponse/ReasonPhrase.cpp \
-				ConfigParser/DirectiveHandlers.cpp ConfigParser/EvalTree.cpp ConfigParser/Parser.cpp \
+				Client/HttpResponse/Upload.cpp \
+				ConfigParser/ConfigPrint.cpp ConfigParser/DirectiveHandlers.cpp \
+				ConfigParser/EvalTree.cpp ConfigParser/Lookup.cpp ConfigParser/Parser.cpp \
 				ConfigParser/ParseTree.cpp ConfigParser/Tokenizer.cpp
 
 ALL_SOURCES = $(SOURCES) $(CLASS_SOURCES)

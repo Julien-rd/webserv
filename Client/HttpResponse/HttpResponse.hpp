@@ -4,11 +4,26 @@
 
 #include <map>
 #include <string>
+#include <vector>
+
+// What route() decided to do with a request.
+enum e_action {
+    ACTION_ERROR,      // answer with httpCode (error page)
+    ACTION_REDIRECT,   // answer with httpCode and Location: path
+    ACTION_FILE,       // send the file at path
+    ACTION_AUTOINDEX,  // list the directory at path
+    ACTION_DELETE,     // delete the file at path
+    ACTION_UPLOAD,     // save the request body into the location's upload_store
+    ACTION_CGI         // run path with interpreter (Client starts the CGI)
+};
 
 struct UriResult {
     int         httpCode;
-    std::string path;
-    bool        autoindex;
+    e_action    action;
+    std::string path;         // filesystem path, or the redirect target
+    std::string interpreter;  // ACTION_CGI: e.g. /usr/bin/python3
+    std::string scriptName;   // ACTION_CGI: URI of the script, e.g. /cgi-bin/env.py
+    std::string pathInfo;     // ACTION_CGI: URI part after the script, e.g. /extra/path
 };
 
 enum responseClass { INFO = 1, SUCCESS = 2, REDIR = 3, CLIENT_ERR = 4, SERVER_ERR = 5 };
@@ -16,57 +31,54 @@ enum responseClass { INFO = 1, SUCCESS = 2, REDIR = 3, CLIENT_ERR = 4, SERVER_ER
 class HttpResponse {
   public:
     HttpResponse();
-    virtual void      build(HttpRequest &request);
-    void              getReasonPhrase();
-    const char       *getResponse() const;
-    std::vector<char> getResponseBody() const;
-    std::vector<char> getFullResponse() const;
+    virtual ~HttpResponse();
 
-    void         init(const t_config *config, const int sid);
-    virtual void reset();
-    int          getTimeStamp();
-    void         setConnection(bool keepAlive);
-    bool         keepConnection() const;
+    UriResult    route(const HttpRequest &request);
+    void         respond(HttpRequest &request, const UriResult &result);
+    virtual void build(HttpRequest &request);  // routes and responds, or error page if the
+                                               // request already carries a status >= 400
+    void         addHeader(const std::string &line);  // e.g. Set-Cookie; kept until reset()
+
+    std::vector<char> getFullResponse() const;
+    virtual void      reset();
+    void              setConnection(bool keepAlive);
+    bool              keepConnection() const;
+    int               getStatusCode() const;
 
   protected:
-    // Fix: should be extracted out of conf file
     std::map<std::string, std::string> _mimeTypes;
-    // what does this comment mean or what does it lead to? : except status code 204
-    std::string                        _contentType;
     std::string                        _timeStamp;
     std::string                        _reasonPhrase;
     static const std::string           _httpVersion;
-    const t_config                    *_config;
-    int                                _sid;
     size_t                             _statusCode;
     size_t                             _responseClass;
-    size_t                             _contentLength;
-    std::string                        _response;
+    std::string                        _response;      // status line + headers
     std::vector<char>                  _responseBody;
     std::string                        _method;
     std::string                        _statusCodeStr;
+    std::string                        _extraHeaders;  // from addHeader()
     bool                               _keepAlive;
 
-    bool                methodAllowed(unsigned int index, const std::vector<t_location> &locations);
-    void                buildStatusLine();
-    void                extractContentType(std::string path);
-    void                extractContentLength();
-    void                errorPage(const HttpRequest &request);
-    void                addRedirectHeaders(const std::string &path);
-    virtual bool        addBody(const HttpRequest &request, const UriResult &result);
-    static unsigned int getLocation(const std::string &match, const t_server &serverConfig);
-    void                attachPrefix(const std::string &uri,
-                                     std::string       &path,
-                                     const t_server    &location,
-                                     unsigned int       index);
-    UriResult           processURI(const std::string &uri);
-    void                deletePath(UriResult &result, const struct stat &stats);
+    void buildStatusLine();
+    void errorPage(const HttpRequest &request);
+    void getReasonPhrase();
+    int  getTimeStamp();
 
     virtual void addHeaders(const HttpRequest &request);
     void         addCacheHeaders();
     void         addSecurityHeaders();
     void         addConnectionHeader(const HttpRequest &request);
-    void         buildAllowedMethodsHeader(const HttpRequest &request);
+    void         addContentHeaders(const std::string &contentType);
+
+    // routing helpers
+    static UriResult result(int code, e_action action, const std::string &path);
+    bool             findCgiScript(const HttpRequest &request, const std::string &uriPath,
+                                   UriResult &out) const;
+    bool             fileBody(const std::string &path);
+    void             autoindexBody(const std::string &dirPath, const std::string &uri);
+    int              deleteFile(const std::string &path);
+    int              upload(const HttpRequest &request, std::vector<std::string> &savedNames);
+    void             uploadBody(const HttpRequest &request, const std::vector<std::string> &names);
 
     // Http Phrase getters
     void getReasonPhraseInfo();
@@ -75,3 +87,7 @@ class HttpResponse {
     void getReasonPhraseClientErr();
     void getReasonPhraseServerErr();
 };
+
+std::string escapeHtml(const std::string &str);
+std::string percentEncodePath(const std::string &str);
+std::string mapToFilesystem(const t_location &location, const std::string &uriPath);

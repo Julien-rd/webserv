@@ -5,34 +5,35 @@
 
 #include <ctime>
 #include <string>
+#include <vector>
 
-// enum clientStatus { CLIENT_KEEP, CLIENT_CLOSE};
-
+// One accepted connection: buffers what was received, parses requests one after the
+// other (keep-alive, pipelining), answers them statically or through a CGI and sends the
+// response back, one send() per epoll wakeup.
 class Client {
   public:
     Client();
-    // Client(const Client &obj);
-    // Client(const t_config &config, const int _sid);
-    // Client(int epfd, const t_config &config, const int _sid);
-    // Client &operator=(const Client &obj);
 
-    // int  loop(std::string &recvBuffer);
+    void init(int epfd, const t_config *config, int sid, int clientFd,
+              const std::string &remoteAddr);
+    void reset();
 
-    bool parseRecvBuffer(std::string &recvBuffer);
+    bool parseRecvBuffer(const char *data, size_t len);
     bool parsePending();
     bool sendResponse();
-    bool hasPendingResponse() const;
-
-    void init(int epfd, const t_config *config, const int sid, const int clientFd);
-    void reset();
-    bool recvBufferIsParsed() const;
     void handleCGIOutput(int pipeReadFd);
     void handleCGIExit(int status);
     void abortCGI(int statusCode);
-    bool keepConnection() const;
+    void sendTimeout(void);  // 408 for a half-received request
+
+    // state
+    bool hasPendingResponse() const;
+    bool requestInProgress() const;
+    bool isDraining() const;
 
     // getters
-    time_t getLastActivity();
+    time_t getLastActivity() const;
+    time_t getDrainSince() const;
     int    getFd() const;
     CGI   &getCGI();
 
@@ -40,25 +41,31 @@ class Client {
     void setLastActivity();
 
   private:
-    int               _fd;
-    int               _sid;
-    int               _epfd;
-    HttpRequest       _request;
-    HttpResponse      _response;
-    std::vector<char> _fullResponse;
-    size_t            _bytesRead;
-    time_t            _lastActivity;
-    size_t            _bytesSent;
-    size_t            _responseSize;
-    std::string       _recvBuffer;
-    size_t            _maxRecvBuffer;
+    int                  _fd;
+    int                  _sid;
+    int                  _epfd;
+    const t_config      *_config;
+    const t_listenGroup *_group;
+    std::string          _remoteAddr;
+    HttpRequest          _request;
+    HttpResponse         _response;
+    CGI                  _CGI;
+    std::string          _recvBuffer;     // received, not yet consumed by the parser
+    std::vector<char>    _fullResponse;   // queued response
+    size_t               _bytesSent;
+    size_t               _responseSize;
+    bool                 _keepAlive;      // of the queued response
+    bool                 _interim;        // the queued response is "100 Continue"
+    bool                 _lingerOnClose;  // error before the request was read completely
+    bool                 _draining;       // response sent, reading leftovers before close()
+    time_t               _lastActivity;
+    time_t               _drainSince;
 
-    const t_config *_config;
-    CGI             _CGI;
-
-    bool closeConnection(int reason);
-    bool updateEpoll(const unsigned int &event);
+    bool handleRequest();
+    bool queueError(int statusCode);
+    void queueResponse(const std::vector<char> &data, bool keepAlive);
     void queueCGIResponse(void);
-    void doCGI();
-    void handleCGI();
+    void prepareSession(std::string &sessionId, std::string &setCookie);
+    std::vector<std::string> cgiEnv(const std::string &sessionId) const;
+    bool updateEpoll(unsigned int events);
 };

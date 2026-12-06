@@ -8,8 +8,6 @@
 #include <sys/epoll.h>
 #include <vector>
 
-#define CLIENT_LIMIT 1024
-
 class ServerManager {
   public:
     ServerManager(const t_serverManagerContext &context);
@@ -44,5 +42,5 @@ class ServerManager {
 
     void addServerToMaps(int serverSocket, Server &server);
     void superviseCGIs(void);
-    void startServers(void);
+    bool startServers(void);
 };

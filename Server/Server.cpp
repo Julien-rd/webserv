@@ -45,22 +45,13 @@ Server::~Server(void) {
         freeaddrinfo(_addrInfo);
 }
 
-void Server::closeClientFds(void) {
-    int fd;
-
-    for (std::map<int, Client>::iterator it = _clients.begin(); it != _clients.end(); it++) {
-        fd = it->second.getFd();
-        if (fd != -1)
-            close(fd);
-    }
-}
-
-void Server::updateClientsMap(e_mapOperation op, const int clientFd) {
+void Server::updateClientsMap(e_mapOperation op, const int clientFd,
+                              const std::string &remoteAddr) {
     switch (op) {
     case ADD: {
         _clientToServerMap.insert(std::pair<int, int>(clientFd, _serverSocket));
         Client &client = _clients[clientFd];
-        client.init(_epfd, &_config, _sid, clientFd);
+        client.init(_epfd, &_config, _sid, clientFd, remoteAddr);
         _serverToClientsMap.at(_serverSocket).insert(clientFd);
         break;
     }
@@ -72,20 +63,9 @@ void Server::updateClientsMap(e_mapOperation op, const int clientFd) {
     }
 }
 
+// Client::reset() (via REMOVE) kills a running CGI and closes its pipes.
 void Server::closeConnection(int clientFd) {
-    int postFd = _clients.at(clientFd).getCGI().getPostFd();
-    if (postFd != -1) {
-        epoll_ctl(_epfd, EPOLL_CTL_DEL, postFd, NULL);
-        close(postFd);
-        _clients.at(clientFd).getCGI().setPostFd(-1);
-    }
-    int readFd = _clients.at(clientFd).getCGI().getReadFd();
-    if (readFd != -1) {
-        epoll_ctl(_epfd, EPOLL_CTL_DEL, readFd, NULL);
-        close(readFd);
-        _clients.at(clientFd).getCGI().setReadFd(-1);
-    }
-    updateClientsMap(REMOVE, clientFd);
+    updateClientsMap(REMOVE, clientFd, "");
     std::stringstream ss;
     ss << "Server " << _sid << " closed connection with Client " << clientFd;
     log(Level::INFO, ss.str());
@@ -125,10 +105,10 @@ void Server::setServerSockAddr(void) {
     int      res;
 
     hints.ai_socktype = SOCK_STREAM;
-    hints.ai_family = AF_UNSPEC;
+    hints.ai_family = AF_INET;
     hints.ai_flags = AI_NUMERICHOST;
-    res = getaddrinfo(
-        _config.servers[_sid].ip.c_str(), _config.servers[_sid].port.c_str(), &hints, &_addrInfo);
+    const t_listen &address = _config.listenGroups[_sid].address;
+    res = getaddrinfo(address.ip.c_str(), address.port.c_str(), &hints, &_addrInfo);
     if (res) {
         // throw std::runtime_error(std::string("gettaddrinfo() failed: ") +
         //                          gai_strerror(res));
@@ -175,13 +155,13 @@ int Server::start(void) {
     return _serverSocket;
 }
 
-void Server::newClient(int clientFd) {
+void Server::newClient(int clientFd, const std::string &remoteAddr) {
     trackFd(clientFd);
     if (!setToNonBlocking(clientFd)) {
         close(clientFd);
         return;
     }
-    updateClientsMap(ADD, clientFd);
+    updateClientsMap(ADD, clientFd, remoteAddr);
     addSocketToEpoll(clientFd);
     std::stringstream ss;
     ss << "Server " << _sid << " accepted a new Client " << clientFd;
@@ -199,13 +179,15 @@ void Server::handleServerEvent(void) {
             pauseListening();
             return;
         }
-        int clientFd = accept(_serverSocket, NULL, NULL);
+        struct sockaddr_in peer;
+        socklen_t          peerLen = sizeof(peer);
+        int clientFd = accept(_serverSocket, reinterpret_cast<struct sockaddr *>(&peer), &peerLen);
         if (clientFd == -1) {
             if (accepted == 0)
                 pauseListening();
             return;
         }
-        newClient(clientFd);
+        newClient(clientFd, ipToString(ntohl(peer.sin_addr.s_addr)));
     }
 }
 
@@ -237,13 +219,20 @@ void Server::resumeListening(time_t now) {
 // One recv() per call. -1 (error) and 0 (peer closed) both end the connection;
 // errno is never looked at after recv().
 bool Server::recvClientEvent(Client &client) {
-    std::string recvBuffer(BUFFER_SIZE, '\0');
-    ssize_t     bytesRead = recv(client.getFd(), &recvBuffer[0], BUFFER_SIZE, 0);
+    static char buffer[RECV_BUFFER_SIZE];
+    ssize_t     bytesRead = recv(client.getFd(), buffer, sizeof(buffer), 0);
 
     if (bytesRead <= 0)
         return false;
-    recvBuffer.resize(bytesRead);
-    return client.parseRecvBuffer(recvBuffer);
+    return client.parseRecvBuffer(buffer, static_cast<size_t>(bytesRead));
+}
+
+// inet_ntoa() is not in the allowed functions: format the address by hand.
+std::string Server::ipToString(unsigned long hostOrderIp) {
+    std::ostringstream ss;
+    ss << ((hostOrderIp >> 24) & 255) << "." << ((hostOrderIp >> 16) & 255) << "."
+       << ((hostOrderIp >> 8) & 255) << "." << (hostOrderIp & 255);
+    return ss.str();
 }
 
 void Server::handleClientEvent(int clientFd, unsigned int event) {

@@ -15,3 +15,11 @@ chunkedBodyState   HttpRequest::getChunkedBodyState() const { return _chunkedBod
 size_t             HttpRequest::getBytesNeeded() const { return _bytesNeeded; }
 std::string        HttpRequest::getHttpVersion() const { return _httpVersion; }
 std::string        HttpRequest::getQuery() const { return _uriData.query; }
+const std::string &HttpRequest::getRawUri() const { return _uriData.raw; }
+const t_server    *HttpRequest::getServer() const { return _server; }
+const t_location  *HttpRequest::getLocation() const { return _location; }
+
+std::string HttpRequest::getHeader(const std::string &lowerName) const {
+    std::map<std::string, std::string>::const_iterator it = _headers.find(lowerName);
+    return it == _headers.end() ? "" : it->second;
+}

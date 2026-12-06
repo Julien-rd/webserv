@@ -1,28 +1,19 @@
 #pragma once
 #include "../Client/HttpResponse/HttpResponse.hpp"
 
+// Turns what a CGI wrote to stdout ("Header: value" lines, empty line, body) into an
+// HTTP response. The script's status (Status: header) and body are passed through,
+// error statuses included; only a broken or empty output becomes a 502 error page.
 class CGIResponse : public HttpResponse {
   public:
     CGIResponse();
-    // ~CGIResponse();
 
-    void init(size_t CGIResponseLen, const t_config *config, const int sid);
     void reset();
-    void build(HttpRequest &request);
-    void extractStatus(void);
-
-    // getters
-    const std::string &getCGIResponseStr();
-
-    // setters
-    void setCGIResponseStr(const std::string &CGIResponseStr);
-    void setCGIResponseLen(size_t len);
+    void build(HttpRequest &request);  // error page with the status set on the request
+    void buildFromOutput(HttpRequest &request, const std::string &output,
+                         const std::string &sessionId);
 
   private:
-    std::string _CGIResponseStr;
-    size_t      _CGIResponseLen;
-    void        addRules(const HttpRequest &request);
-    size_t      findSeparator(size_t &sepLen) const;
-    void addCGIBody(const HttpRequest &request);  // FIX: had to avoid errors to compile. addBody
-                                                  // changed in httpresponse
+    bool parseHeaders(const std::string &block, std::string &forwarded, std::string &location,
+                      bool &hasCacheControl, const std::string &sessionId);
 };

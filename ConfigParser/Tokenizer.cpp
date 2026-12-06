@@ -1,12 +1,13 @@
 #include "Tokenizer.hpp"
 
+#include <cctype>
 #include <stdexcept>
 #include <string>
 
-Tokenizer::Tokenizer(const char *fileName) {
+Tokenizer::Tokenizer(const char *fileName) : _line(1) {
     _file.open(fileName);
     if (!_file.is_open())
-        throw std::runtime_error("file couldn't be opened");
+        throw std::runtime_error(std::string("cannot open ") + fileName);
 }
 
 Tokenizer::~Tokenizer() {
@@ -14,22 +15,37 @@ Tokenizer::~Tokenizer() {
         _file.close();
 }
 
-const std::string Tokenizer::next() {
-    skipWhitespaces();
-    char        peek = _file.peek();
+size_t Tokenizer::line() const { return _line; }
+
+static bool isSpecial(int c) { return c == '{' || c == '}' || c == ';'; }
+
+std::string Tokenizer::next() {
+    skipBlanksAndComments();
+    int c = _file.peek();
+    if (c == EOF)
+        return "";
+    if (isSpecial(c))
+        return std::string(1, static_cast<char>(_file.get()));
     std::string token;
-    if (peek == EOF || peek == '{' || peek == '}' || peek == ';')
-        return token += _file.get();
-    while (peek != ' ' && peek != '\n' && peek != EOF && peek != '{' && peek != '}' &&
-           peek != ';') {
-        token += _file.get();
-        peek = _file.peek();
+    while (c != EOF && !std::isspace(c) && !isSpecial(c) && c != '#') {
+        token += static_cast<char>(_file.get());
+        c = _file.peek();
     }
     return token;
 }
 
-void Tokenizer::skipWhitespaces() {
-    std::string whitespace = " \t\n\r";
-    while (whitespace.find(_file.peek()) != std::string::npos && _file.peek() != EOF)
+void Tokenizer::skipBlanksAndComments() {
+    int c;
+    while ((c = _file.peek()) != EOF) {
+        if (c == '#') {
+            while ((c = _file.peek()) != EOF && c != '\n')
+                _file.get();
+            continue;
+        }
+        if (!std::isspace(c))
+            return;
+        if (c == '\n')
+            ++_line;
         _file.get();
+    }
 }

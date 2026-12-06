@@ -1,6 +1,8 @@
 #include "ServerManager.hpp"
 
 #include "../Logger/Logger.hpp"
+#include "../Session/SessionManager.hpp"
+#include "../Utils/Macros.hpp"
 #include "../Utils/structs/ServerStructs.hpp"
 
 #include <cerrno>
@@ -45,37 +47,40 @@ void ServerManager::addServerToMaps(int serverSocket, Server &server) {
     _serverToClientsMap.insert(std::pair<int, IntSet>(serverSocket, IntSet()));
 }
 
-void ServerManager::startServers(void) {
-    int serverSocket;
-
-    for (size_t i = 0; i < _config.servers.size(); ++i) {
-        t_serverContext context = {
+// One listening socket per ip:port of the configuration (see t_listenGroup). If any of
+// them cannot be opened (port taken by another program, ...) the server does not start:
+// running with only part of the configuration would hide the problem.
+bool ServerManager::startServers(void) {
+    for (size_t i = 0; i < _config.listenGroups.size(); ++i) {
+        const t_listenGroup &group = _config.listenGroups[i];
+        std::string          address = group.address.ip + ":" + group.address.port;
+        t_serverContext      context = {
             _epfd, _config, i, _serverToClientsMap, _clients, _clientToServerMap};
         Server server(context);
+        int    serverSocket;
         try {
             serverSocket = server.start();
         } catch (std::exception &e) {
-            std::stringstream ss;
-            ss << server.getIdentifier();
-            std::string msg = "Couldn't start server _" + ss.str() + "_: " + e.what();
-            log(Level::WARNING, msg);
-            continue;
+            log(Level::ERROR, "cannot listen on " + address);
+            return false;
         }
         addServerToMaps(serverSocket, server);
-        std::ostringstream ss;
-        ss << "Server " << _servers.at(serverSocket).getIdentifier() << " started on "
-           << _config.servers[server.getIdentifier()].ip << ":"
-           << _config.servers[server.getIdentifier()].port << " (socket " << serverSocket << ")";
-        log(Level::INFO, ss.str());
+        std::string names;
+        for (size_t j = 0; j < group.servers.size(); ++j) {
+            const std::vector<std::string> &n = group.servers[j]->serverNames;
+            names += j ? ", " : "";
+            names += n.empty() ? "(no server_name)" : n[0];
+            if (j == 0 && group.servers.size() > 1)
+                names += " [default]";
+        }
+        log(Level::INFO, "listening on http://" + address + "  " + names);
     }
+    return true;
 }
 
 bool ServerManager::init(void) {
-    startServers();
-    if (_servers.size() == 0) {
-        log(Level::WARNING, "no servers were started");
+    if (!startServers() || _servers.empty())
         return 1;
-    }
     return 0;
 }
 
@@ -86,26 +91,34 @@ void pp_memcpy(void *dst, void *src, size_t len) {
 }
 
 /**
- * @brief Disconnects clients that have been idle longer than TIMEOUT (in s).
- *
- * To avoid checking every client on every event, timeout checks are performed
- * at most once every TIMEOUT seconds. Timed-out client file descriptors are
- * collected first, then disconnected afterward.
+ * @brief Once a second: closes idle connections (client_timeout), answers 408 to clients that
+ *        stopped in the middle of a request, and closes clients that were drained long enough
+ *        after an error response. Clients with a running CGI are left to the CGI timeout.
  */
 void ServerManager::timeoutClients() {
     time_t now = time(NULL);
-    if (_lastChecked + _config.clientTimeout < now) {
-        _lastChecked = now;
-        IntSet toErase;
-        for (std::map<int, Client>::iterator it = _clients.begin(); it != _clients.end(); ++it) {
-            Client &client = it->second;
-            int     fd = client.getFd();
-            if (fd != -1 && client.getLastActivity() + _config.clientTimeout < now)
-                toErase.insert(fd);
+    if (now == _lastChecked)
+        return;
+    _lastChecked = now;
+    IntSet toClose;
+    for (std::map<int, Client>::iterator it = _clients.begin(); it != _clients.end(); ++it) {
+        Client &client = it->second;
+        if (client.getFd() == -1 || client.getCGI().isActive())
+            continue;
+        if (client.isDraining()) {
+            if (now - client.getDrainSince() >= LINGER_TIMEOUT)
+                toClose.insert(client.getFd());
+            continue;
         }
-        for (IntSet::iterator it = toErase.begin(); it != toErase.end(); ++it)
-            _servers.at(_clientToServerMap.at(*it)).closeConnection(*it);
+        if (now - client.getLastActivity() < static_cast<time_t>(_config.clientTimeout))
+            continue;
+        if (client.requestInProgress() && !client.hasPendingResponse())
+            client.sendTimeout();
+        else
+            toClose.insert(client.getFd());
     }
+    for (IntSet::iterator it = toClose.begin(); it != toClose.end(); ++it)
+        _servers.at(_clientToServerMap.at(*it)).closeConnection(*it);
 }
 
 /**
@@ -131,6 +144,7 @@ void ServerManager::superviseCGIs(void) {
     time_t now = time(NULL);
     for (std::map<int, Server>::iterator it = _servers.begin(); it != _servers.end(); ++it)
         it->second.resumeListening(now);
+    SessionManager::instance().expire(now);
     _cgiAwaitingExit = false;
     for (std::map<int, Client>::iterator it = _clients.begin(); it != _clients.end(); ++it) {
         CGI &cgi = it->second.getCGI();

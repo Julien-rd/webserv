@@ -1,59 +1,46 @@
 #pragma once
 #include "../CGI/CGIResponse.hpp"
 #include "../Client/HttpRequest/HttpRequest.hpp"
-#include "../ConfigParser/Structs.hpp"
+#include "../Client/HttpResponse/HttpResponse.hpp"
 
 #include <ctime>
 #include <string>
 #include <sys/types.h>
-
-#define KNOWN_EXTENSIONS_COUNT 2
-
-class Client;
+#include <vector>
 
 // RESPONSE_READY and RESPONSE_ERR both mean "a response was built, send it".
 enum status { RESPONSE_READY, RESPONSE_PENDING, RESPONSE_ERR };
 
-enum envStates { PYTHON, PHP, METHOD_GET, METHOD_POST };
-
-typedef struct s_metaVariables {
-    std::string auth_type;
-    std::string content_length;
-    std::string content_type;
-    std::string gateway_interface;
-    std::string path_info;
-    std::string path_translated;
-    std::string query_string;
-    std::string remote_addr;
-    std::string remote_host;
-    std::string remote_ident;
-    std::string remote_user;
-    std::string request_method;
-    std::string script_name;
-    std::string server_name;
-    std::string server_port;
-    std::string server_protocol;
-    std::string http_cookie;
-    std::string server_software;
-    std::string script_filename;
-} t_metaVariables;
-
+/*
+ * One CGI execution per client at a time. Lifecycle (nothing here ever blocks):
+ *
+ *   start()          forks; the child runs "interpreter script" in the script's directory
+ *                    with stdin/stdout connected to two non-blocking pipes in our epoll.
+ *   flushWriteBuffer writes the request body to the child's stdin on EPOLLOUT.
+ *   buildResponse()  reads the child's stdout on EPOLLIN/EPOLLHUP until EOF.
+ *   onExit()         is called by ServerManager::superviseCGIs(), which reaps every child
+ *                    with waitpid(-1, WNOHANG) once per loop iteration.
+ *   finalize()       builds the response once BOTH happened: EOF alone does not mean the
+ *                    child is waitable yet (the kernel closes its fds before it turns into
+ *                    a zombie), and an exit alone does not mean we read all the output.
+ *   abort()          kills the child (timeout, read error) and builds an error page; the
+ *                    zombie is still collected by superviseCGIs().
+ */
 class CGI {
   public:
     CGI();
-    const CGI &operator=(const CGI &obj);
     ~CGI(void);
 
-    bool handleCGI(void);
+    void init(HttpRequest *request, int clientFd, int epfd, unsigned int timeout);
+    int  start(const UriResult &route, const std::vector<std::string> &extraEnv);
     int  buildResponse(int pipeReadFd);
     int  onExit(int status);
     int  abort(int statusCode);
     void terminate(void);
-    bool isCGIRequest(const HttpRequest &request);
-    void init(HttpRequest *request, int clientFd, int epfd, int sid, const t_config *config);
     void reset();
     void flushWriteBuffer(void);
     void closePostPipe(void);
+    void setSession(const std::string &sessionId, const std::string &setCookieHeader);
 
     // state
     bool isActive(void) const;
@@ -63,61 +50,39 @@ class CGI {
     // getters
     unsigned int       getIdentifier() const;
     pid_t              getPid(void) const;
-    // int                getPipeFd(void) const;
     int                getReadFd(void) const;
     int                getPostFd(void) const;
     const CGIResponse &getResponse();
-    void               setReadFd(int fd);
-    void               setPostFd(int fd);
-    void                setKnownExtensions(void);
 
   private:
-    std::string  _CGIResponseStream;
-    std::string  _CGIResponseStr;
-    ssize_t      _CGIResponseLen;
-    pid_t        _CGIPid;
-    CGIResponse  _CGIResponse;
-    unsigned int _CGIIdentifier;
+    HttpRequest             *_request;
+    int                      _clientFd;
+    int                      _epfd;
+    unsigned int             _timeout;
+    unsigned int             _CGIIdentifier;
+    pid_t                    _CGIPid;
+    std::string              _output;  // everything the child wrote to stdout
+    CGIResponse              _CGIResponse;
+    std::string              _sessionId;
+    std::string              _setCookie;
+    std::string              _interpreter;
+    std::string              _scriptDir;   // the child chdir()s here ...
+    std::string              _scriptFile;  // ... and runs this file name
+    std::vector<std::string> _env;
+    int                      _pipeFd[2];      // child's stdout
+    int                      _postPipeFd[2];  // child's stdin
+    size_t                   _writeOffset;
+    std::vector<char>        _writeTotal;
+    time_t                   _lastProgressTime;
+    int                      _postRegisteredFd;
+    int                      _readRegisteredFd;
+    bool                     _active;      // child started, response not yet built
+    bool                     _outputDone;  // EOF read on the child's stdout
+    bool                     _exited;      // child reaped, _exitStatus is valid
+    int                      _exitStatus;
 
-    HttpRequest                     *_request;
-    std::string                      _scriptName;
-    t_metaVariables                  _meta;
-    pid_t                            _pid;
-    int                              _sid;
-    int                              _epfd;
-    int                              _clientFd;
-    const std::vector<t_cgi_config> *_cgiConfigs;
-    const t_server                  *_serverConfig;
-    std::string                      _executable;
-    std::vector<std::string>         _argv;
-    const char                      *_envp[20];
-    std::vector<std::string>         _knownExtensions;
-    int                              _pipeFd[2];
-    int                              _postPipeFd[2];
-    size_t                           _writeOffset;
-    std::vector<char>                _writeTotal;
-    time_t                           _lastProgressTime;
-    int                              _postRegisteredFd;
-    int                              _readRegisteredFd;
-    bool                             _active;      // child started, response not yet built
-    bool                             _outputDone;  // EOF read on the child's stdout
-    bool                             _exited;      // child reaped, _exitStatus is valid
-    int                              _exitStatus;
-
-    // setters //Fix: these are private so they are not setters but initializers? rename accordingly
-    void setEnv(int type, int state);
-
-    // inititalisers
-    bool setScriptAttributes(int type);
-    bool initScript(int type);
-    void setMeta(std::string &field, const std::string &key, const std::string &value);
-    void initMeta(int type);
-
+    void buildEnv(const UriResult &route, const std::vector<std::string> &extraEnv);
     void execute(void);
-    bool doCGI(void);
-    bool validateRequest(void) const;
-    bool scriptFileExists(void) const;
-    bool initCGI(void);
     bool pipeIO(void);
     void closePipes(void);
     bool spawnProcess(void);
@@ -127,5 +92,3 @@ class CGI {
     void recordExit(int status);
     int  finalize(void);
 };
-
-std::string parsePathInfo(const std::string &_uri, const std::string &scriptName);

@@ -15,7 +15,7 @@
 #include <unistd.h>
 #include <vector>
 
-#define BUFFER_SIZE 4096
+#define RECV_BUFFER_SIZE 65536
 
 typedef enum e_mapOperation { ADD, REMOVE } e_mapOperation;
 
@@ -33,7 +33,6 @@ class Server : public Error {
     bool recvClientEvent(Client &client);
 
     int  start(void);
-    void closeClientFds(void);
 
     // getters
     int getIdentifier(void) const;
@@ -61,6 +60,7 @@ class Server : public Error {
     void bindAndListen(void);
     bool setToNonBlocking(int socketFd);
     void pauseListening(void);
-    void updateClientsMap(e_mapOperation op, const int clientFd);
-    void newClient(int clientFd);
+    void updateClientsMap(e_mapOperation op, const int clientFd, const std::string &remoteAddr);
+    void newClient(int clientFd, const std::string &remoteAddr);
+    static std::string ipToString(unsigned long hostOrderIp);
 };

@@ -1,116 +1,141 @@
 #include "Parser.hpp"
 #include "Structs.hpp"
 
-static std::vector<std::pair<std::string, int> > d;
-static std::vector<std::pair<std::string, int> > c;
+#include <sstream>
+#include <stdexcept>
 
-Node *context(Tokenizer &stream, std::vector<std::string> &args);
-Node *directive(std::vector<std::string> &args);
+// Turns the token stream into a tree: MAIN -> server blocks -> location blocks, each with
+// its directives. Only names are checked here; values are checked in EvalTree.cpp.
 
-template <typename T>
+typedef std::vector<std::pair<std::string, int> > NameTable;
 
-int validateName(const std::string &specifier, const T &table) {
-    size_t iter = 0;
-    while (iter < table.size() &&
-           specifier.compare(table.at(iter).first))  // replace table.size with DIRECTIVECOUNT
-        ++iter;
-    if (iter == table.size())
-        return -1;
-    return iter;
+static NameTable directives;
+static NameTable contexts;
+
+static void initTables(void) {
+    if (!directives.empty())
+        return;
+    directives.push_back(std::make_pair("error_page", (int) ERRORPAGE));
+    directives.push_back(std::make_pair("log_level", (int) LOGLVL));
+    directives.push_back(std::make_pair("return", (int) RETURN));
+    directives.push_back(std::make_pair("try_files", (int) TRYFILES));
+    directives.push_back(std::make_pair("alias", (int) ALIAS));
+    directives.push_back(std::make_pair("index", (int) INDEX));
+    directives.push_back(std::make_pair("client_max_body_size", (int) CLIENT_MAX_BODY_SIZE));
+    directives.push_back(std::make_pair("client_timeout", (int) CLIENT_TIMEOUT));
+    directives.push_back(std::make_pair("cgi_timeout", (int) CGI_TIMEOUT_DIRECTIVE));
+    directives.push_back(std::make_pair("root", (int) ROOT));
+    directives.push_back(std::make_pair("listen", (int) LISTEN));
+    directives.push_back(std::make_pair("server_name", (int) SERVER_NAME));
+    directives.push_back(std::make_pair("autoindex", (int) AUTOINDEX));
+    directives.push_back(std::make_pair("allow_methods", (int) ALLOWMETHODS));
+    directives.push_back(std::make_pair("max_clients", (int) MAX_CLIENTS));
+    directives.push_back(std::make_pair("cgi_config", (int) CGI_CONFIG));
+    directives.push_back(std::make_pair("upload_store", (int) UPLOAD_STORE));
+    directives.push_back(std::make_pair("session", (int) SESSION));
+    contexts.push_back(std::make_pair("server", (int) SERVER));
+    contexts.push_back(std::make_pair("location", (int) LOCATION));
 }
 
-template <typename T>
-int validate(const std::vector<std::string> &args, const T &table, const char *errormsg) {
-    if (args.empty())
-        throw std::runtime_error(errormsg);
-    int spec;
-    spec = validateName(args.at(0), table);
-    if (spec == -1)
-        throw std::runtime_error(args.at(0) + " -> unknown");
-    return spec;
+static int lookup(const std::string &name, const NameTable &table) {
+    for (size_t i = 0; i < table.size(); ++i)
+        if (table[i].first == name)
+            return table[i].second;
+    return -1;
 }
 
-void fillDirective(Node *node, const std::vector<std::string> &args, const int spec) {
-    node->tag = d.at(spec).second;
-    node->type = DIRECTIVE;
-    for (unsigned int i = 1; i < args.size(); ++i)
-        node->args.push_back(args.at(i));
+static std::runtime_error syntaxError(size_t line, const std::string &msg) {
+    std::ostringstream ss;
+    ss << "line " << line << ": " << msg;
+    return std::runtime_error(ss.str());
 }
 
-void fillContext(Node *node, const std::vector<std::string> &args, const int spec) {
-    node->tag = c.at(spec).second;
-    node->type = CONTEXT;
-    for (unsigned int i = 1; i < args.size(); ++i)
-        node->args.push_back(args.at(i));
-}
+static void fillContent(Node *node, Tokenizer &stream);
 
-void fillContent(Node *node, Tokenizer &stream, int type) {
-    std::string              token = stream.next();
-    std::vector<std::string> specifier;
-    while ((token.at(0) != '}' && type == CONTEXT) || (token.at(0) != EOF && type == BASE)) {
-        switch (token.at(0)) {
-        case '{':
-            node->content.push_back(context(stream, specifier));
-            specifier.clear();
-            break;
-        case ';':
-            node->content.push_back(directive(specifier));
-            specifier.clear();
-            break;
-        case EOF:
-            throw std::runtime_error("bracket not closed");
-        default:
-            specifier.push_back(token);
-        }
-        token = stream.next();
+// Every node is attached to its parent before anything else can throw, so freeing the
+// root on error frees everything (no leak on a syntax error).
+static Node *attachNode(Node *parent, int type, int tag, const std::vector<std::string> &words,
+                        size_t line) {
+    Node *node = new Node();
+    node->type = type;
+    node->tag = tag;
+    node->line = line;
+    try {
+        parent->content.push_back(node);
+    } catch (...) {
+        delete node;
+        throw;
     }
-    if (!specifier.empty() && specifier.at(0) == "}")
-        throw std::runtime_error("closing bracket without open context");
-    if (!specifier.empty())
-        throw std::runtime_error("something unfinished in context");
+    node->args.assign(words.begin() + 1, words.end());
+    return node;
 }
 
-Node *directive(std::vector<std::string> &args) {
-    int   spec = validate(args, d, "empty directive");
-    Node *directiveNode = new Node();
-    fillDirective(directiveNode, args, spec);
-    return directiveNode;
+static void addDirective(Node *parent, const std::vector<std::string> &words, size_t line) {
+    if (words.empty())
+        throw syntaxError(line, "unexpected ';'");
+    int tag = lookup(words[0], directives);
+    if (tag == -1) {
+        if (lookup(words[0], contexts) != -1)
+            throw syntaxError(line, "'" + words[0] + "' needs a { } block");
+        throw syntaxError(line, "unknown directive '" + words[0] + "'");
+    }
+    attachNode(parent, DIRECTIVE, tag, words, line);
 }
 
-Node *context(Tokenizer &stream, std::vector<std::string> &args) {
-    int   spec = validate(args, c, "brackets opened without context");
-    Node *contextNode = new Node();
-    fillContext(contextNode, args, spec);
-    fillContent(contextNode, stream, CONTEXT);
-    return contextNode;
+static void addContext(Node *parent, Tokenizer &stream, const std::vector<std::string> &words,
+                       size_t line) {
+    if (words.empty())
+        throw syntaxError(line, "'{' without a block name");
+    int tag = lookup(words[0], contexts);
+    if (tag == -1)
+        throw syntaxError(line, "unknown block '" + words[0] + "'");
+    fillContent(attachNode(parent, CONTEXT, tag, words, line), stream);
 }
 
-void initDefaults(void) {
-    d.push_back(std::pair<std::string, int>("error_page", ERRORPAGE));
-    d.push_back(std::pair<std::string, int>("log_level", LOGLVL));
-    d.push_back(std::pair<std::string, int>("return", RETURN));
-    d.push_back(std::pair<std::string, int>("try_files", TRYFILES));
-    d.push_back(std::pair<std::string, int>("alias", ALIAS));
-    d.push_back(std::pair<std::string, int>("index", INDEX));
-    d.push_back(std::pair<std::string, int>("client_max_body_size", CLIENT_MAX_BODY_SIZE));
-    d.push_back(std::pair<std::string, int>("client_timeout", CLIENT_TIMEOUT));
-    d.push_back(std::pair<std::string, int>("root", ROOT));
-    d.push_back(std::pair<std::string, int>("listen", LISTEN));
-    d.push_back(std::pair<std::string, int>("autoindex", AUTOINDEX));
-    d.push_back(std::pair<std::string, int>("allow_methods", ALLOWMETHODS));
-    d.push_back(std::pair<std::string, int>("max_clients", MAX_CLIENTS));
-    d.push_back(std::pair<std::string, int>("clients_per_server", CLIENTS_PER_SERVER));
-    d.push_back(std::pair<std::string, int>("localhost", LOCALHOST));
-    d.push_back(std::pair<std::string, int>("cgi_config", CGI_CONFIG));
-    c.push_back(std::pair<std::string, int>("server", SERVER));
-    c.push_back(std::pair<std::string, int>("location", LOCATION));
+static void fillContent(Node *node, Tokenizer &stream) {
+    std::vector<std::string> words;
+    size_t                   line = stream.line();
+
+    while (true) {
+        std::string token = stream.next();
+        if (token.empty()) {  // end of file
+            if (!words.empty())
+                throw syntaxError(line, "'" + words[0] + "' is missing a ';'");
+            if (node->tag != MAIN)
+                throw syntaxError(node->line, "block is never closed (missing '}')");
+            return;
+        }
+        if (token == "{") {
+            addContext(node, stream, words, words.empty() ? stream.line() : line);
+            words.clear();
+        } else if (token == ";") {
+            addDirective(node, words, words.empty() ? stream.line() : line);
+            words.clear();
+        } else if (token == "}") {
+            if (!words.empty())
+                throw syntaxError(line, "'" + words[0] + "' is missing a ';'");
+            if (node->tag == MAIN)
+                throw syntaxError(stream.line(), "'}' without an open block");
+            return;
+        } else {
+            if (words.empty())
+                line = stream.line();
+            words.push_back(token);
+        }
+    }
 }
 
 Node *parseTree(Tokenizer &stream) {
-    initDefaults();
+    initTables();
     Node *base = new Node();
     base->tag = MAIN;
     base->type = CONTEXT;
-    fillContent(base, stream, BASE);
+    base->line = 0;
+    try {
+        fillContent(base, stream);
+    } catch (...) {
+        freeTree(base);
+        throw;
+    }
     return base;
 }

@@ -2,133 +2,116 @@
 
 #include "../Client/HttpRequest/HttpRequest.hpp"
 #include "../Logger/Logger.hpp"
-#include "../Utils/Macros.hpp"
 #include "../Utils/Fd.hpp"
+#include "../Utils/Macros.hpp"
 #include "CGIResponse.hpp"
 
-#include <cerrno>
 #include <csignal>
-#include <cstdio>
 #include <cstring>
-#include <dirent.h>
 #include <fcntl.h>
-#include <iostream>
 #include <sstream>
-#include <stdio.h>
+#include <stdint.h>
 #include <sys/epoll.h>
-#include <sys/socket.h>
-#include <sys/stat.h>
 #include <sys/types.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
-uint32_t nextCGIIdentifier = 0;
+static uint32_t nextCGIIdentifier = 0;
 
-CGI::CGI() {
+CGI::CGI()
+        : _request(NULL)
+        , _clientFd(-1)
+        , _epfd(-1)
+        , _timeout(DEFAULT_CGI_TIMEOUT)
+        , _CGIIdentifier(0)
+        , _CGIPid(-1)
+        , _writeOffset(0)
+        , _lastProgressTime(0)
+        , _postRegisteredFd(-1)
+        , _readRegisteredFd(-1)
+        , _active(false)
+        , _outputDone(false)
+        , _exited(false)
+        , _exitStatus(0) {
     _pipeFd[0] = -1;
     _pipeFd[1] = -1;
     _postPipeFd[0] = -1;
     _postPipeFd[1] = -1;
-    _CGIPid = -1;
-    _pid = -1;
-    _readRegisteredFd = -1;
-    _postRegisteredFd = -1;
+}
+
+CGI::~CGI(void) {}
+
+void CGI::init(HttpRequest *request, int clientFd, int epfd, unsigned int timeout) {
+    _request = request;
+    _clientFd = clientFd;
+    _epfd = epfd;
+    _timeout = timeout;
+}
+
+void CGI::reset(void) {
+    killChild();  // client went away (or response done): never leave a CGI running unattended
+    closeReadPipe();
+    closePostPipe();
     _active = false;
     _outputDone = false;
     _exited = false;
     _exitStatus = 0;
-    _lastProgressTime = 0;
+    _CGIIdentifier = 0;
+    _CGIResponse.reset();
+    _output.clear();
+    _sessionId.clear();
+    _setCookie.clear();
+    _interpreter.clear();
+    _scriptDir.clear();
+    _scriptFile.clear();
+    _env.clear();
 }
 
-// CGI::CGI(const CGI &obj)
-//         : _request(obj._request)
-//         , _epfd(obj._epfd)
-//         , _clientFd(obj._clientFd)
-//         , _cgiConfigs(obj._cgiConfigs)
-//         , _serverConfig(obj._serverConfig) {
-//     _pipeFd[0] = obj._pipeFd[0];
-//     _pipeFd[0] = obj._pipeFd[0];
-//     _postPipeFd[1] = obj._postPipeFd[1];
-//     _postPipeFd[1] = obj._postPipeFd[1];
-//     _knownExtensions.clear();
-//     for (size_t i = 0; i < obj._knownExtensions.size(); i++) {
-//         _knownExtensions.push_back(obj._knownExtensions.at(i));
-//     }
-// }
-
-CGI::~CGI(void) {
-    // if (_pipeFd[0] > -1) {
-    // 	close(_pipeFd[0]); // TODO we still need to close thoose fds
-    // somewhere
-    // }
-    // if (_pipeFd[1] > -1) {
-    // 	close(_pipeFd[1]);
-    // }
+void CGI::setSession(const std::string &sessionId, const std::string &setCookieHeader) {
+    _sessionId = sessionId;
+    _setCookie = setCookieHeader;
 }
 
-const CGI &CGI::operator=(const CGI &obj) {
-    if (&obj == this)
-        return *this;
-    _scriptName = obj._scriptName;
-    _meta = obj._meta;
-    _pid = obj._pid;
-    _CGIPid = obj._CGIPid;
-    _active = obj._active;
-    _outputDone = obj._outputDone;
-    _exited = obj._exited;
-    _exitStatus = obj._exitStatus;
-    _lastProgressTime = obj._lastProgressTime;
-    _pipeFd[0] = obj._pipeFd[0];
-    _pipeFd[0] = obj._pipeFd[0];
-    _postPipeFd[1] = obj._postPipeFd[1];
-    _postPipeFd[1] = obj._postPipeFd[1];
-    _epfd = obj._epfd;
-    _executable = obj._executable;
-    _argv[0] = obj._argv[0];
-    _argv[1] = obj._argv[1];
-    _argv[2] = obj._argv[2];
-    for (size_t i = 0; i < 20; i++) {
-        _envp[i] = obj._envp[i];
-    }
-    return *this;
+unsigned int       CGI::getIdentifier(void) const { return _CGIIdentifier; }
+int                CGI::getReadFd(void) const { return _readRegisteredFd; }
+int                CGI::getPostFd(void) const { return _postRegisteredFd; }
+pid_t              CGI::getPid(void) const { return _CGIPid; }
+bool               CGI::isActive(void) const { return _active; }
+bool               CGI::awaitingExit(void) const { return _active && _outputDone && !_exited; }
+const CGIResponse &CGI::getResponse() { return _CGIResponse; }
+
+bool CGI::timedOut(time_t now) const {
+    return _active && now - _lastProgressTime >= static_cast<time_t>(_timeout);
 }
 
-// pid_t	CGI::getPid(void) const {
-// 	return pid;
-// }
-
-// void	CGI::setPid(pid_t pid) {
-// 	pid = pid;
-// }
-
-bool CGI::scriptFileExists(void) const {
-    std::string scriptPath(ROOT_FOLDER);
-    scriptPath += _serverConfig->locations.at(0).root + _request->getUriData().path;
-    struct stat data;
-    if (stat(scriptPath.c_str(), &data) == -1) {
-        log(Level::WARNING, "couldn't access CGI script file");
-        return false;
+/**
+ * @brief Starts the script of a route() result. Returns 0 once the child runs, otherwise
+ *        the HTTP status to answer with (502 if the interpreter is missing, 500 otherwise).
+ */
+int CGI::start(const UriResult &route, const std::vector<std::string> &extraEnv) {
+    log(Level::INFO, "CGI " + route.interpreter + " " + route.path);
+    if (access(route.interpreter.c_str(), X_OK) != 0) {
+        log(Level::WARNING, "CGI interpreter " + route.interpreter + " is not executable");
+        return 502;
     }
-    if (data.st_mode & S_IXUSR) {
-        return true;
+    if (++nextCGIIdentifier > 65535)
+        nextCGIIdentifier = 1;
+    _CGIIdentifier = nextCGIIdentifier;
+    _output.clear();
+    _CGIResponse.reset();
+    _interpreter = route.interpreter;
+    size_t slash = route.path.rfind('/');
+    _scriptDir = slash == std::string::npos ? "." : route.path.substr(0, slash + 1);
+    _scriptFile = route.path.substr(slash + 1);
+    buildEnv(route, extraEnv);
+    if (!pipeIO())
+        return 500;
+    if (!spawnProcess()) {
+        killChild();  // spawnProcess() may have forked before failing
+        _active = false;
+        return 500;
     }
-    log(Level::WARNING, "CGI script is not executable\n");
-    return false;
-}
-
-bool CGI::initCGI(void) {  // fix: would be nice to add a little map with extensions to script type
-                           // to make code more flexible
-    if (_request->getUriData().extension == ".py") {
-        if (!initScript(PYTHON))
-            return false;
-    } else if (_request->getUriData().extension == ".php") {
-        if (!initScript(PHP))
-            return false;
-    } else {
-        log(Level::WARNING, "initialized CGI with unknown extension");
-        return false;
-    }
-    return true;
+    return 0;
 }
 
 // Our ends of the pipes are non-blocking (fcntl F_SETFL O_NONBLOCK only). Nothing is marked
@@ -144,11 +127,6 @@ bool CGI::pipeIO(void) {
     }
     trackFd(_pipeFd[0]);
     trackFd(_pipeFd[1]);
-    if (fcntl(_pipeFd[0], F_SETFL, O_NONBLOCK) == -1) {
-        log(Level::WARNING, "CGI fcntl failed");
-        closePipes();
-        return false;
-    }
     // stdin pipe for every request: a GET child reads EOF instead of the server's terminal.
     if (pipe(_postPipeFd) == -1) {
         log(Level::WARNING, "CGI stdin pipe failed");
@@ -157,7 +135,8 @@ bool CGI::pipeIO(void) {
     }
     trackFd(_postPipeFd[0]);
     trackFd(_postPipeFd[1]);
-    if (fcntl(_postPipeFd[1], F_SETFL, O_NONBLOCK) == -1) {
+    if (fcntl(_pipeFd[0], F_SETFL, O_NONBLOCK) == -1 ||
+        fcntl(_postPipeFd[1], F_SETFL, O_NONBLOCK) == -1) {
         log(Level::WARNING, "CGI fcntl failed");
         closePipes();
         return false;
@@ -176,21 +155,111 @@ void CGI::closePipes(void) {
     }
 }
 
+bool CGI::spawnProcess(void) {
+    pid_t pid = fork();
+    if (pid == -1) {
+        log(Level::WARNING, "fork() failed for CGI");
+        closePipes();
+        return false;
+    }
+    if (pid == 0) {
+        // Child: stdin <- body pipe, stdout -> our pipe, stderr stays the server's.
+        if (dup2(_postPipeFd[0], STDIN_FILENO) == -1 || dup2(_pipeFd[1], STDOUT_FILENO) == -1)
+            _exit(1);
+        for (int fd = 3; fd <= highestFd(); ++fd)  // sockets, epoll, other CGIs' pipes
+            close(fd);
+        signal(SIGPIPE, SIG_DFL);  // the server ignores SIGPIPE; SIG_IGN survives execve()
+        if (chdir(_scriptDir.c_str()) == -1)  // relative paths in the script just work
+            _exit(1);
+        execute();
+    }
+    // From here on the child exists: it is killed by killChild() and reaped by
+    // ServerManager::superviseCGIs(), whatever happens to this request.
+    _CGIPid = pid;
+    _active = true;
+    _outputDone = false;
+    _exited = false;
+    _exitStatus = 0;
+    time(&_lastProgressTime);
+    close(_pipeFd[1]);
+    close(_postPipeFd[0]);
+    _pipeFd[1] = -1;
+    _postPipeFd[0] = -1;
+    _writeOffset = 0;
+    _writeTotal = _request->getBody();
+    if (_writeTotal.empty()) {
+        close(_postPipeFd[1]);  // nothing to send: the child reads EOF at once
+    } else {
+        _postRegisteredFd = _postPipeFd[1];
+        struct epoll_event ev;
+        std::memset(&ev, 0, sizeof(ev));
+        ev.events = EPOLLOUT;
+        ev.data.u64 = (static_cast<uint64_t>(_CGIIdentifier) << 32) |
+                      (static_cast<uint64_t>(_clientFd) << 16) |
+                      static_cast<uint64_t>(_postPipeFd[1]);
+        if (epoll_ctl(_epfd, EPOLL_CTL_ADD, _postPipeFd[1], &ev) == -1) {
+            close(_postPipeFd[1]);
+            close(_pipeFd[0]);
+            _postPipeFd[1] = -1;
+            _pipeFd[0] = -1;
+            _postRegisteredFd = -1;
+            _writeTotal.clear();
+            return false;
+        }
+    }
+    _postPipeFd[1] = -1;
+    if (!addPipeToEpoll()) {
+        close(_pipeFd[0]);
+        _pipeFd[0] = -1;
+        return false;
+    }
+    return true;
+}
+
+// The epoll tag of a CGI pipe: identifier << 32 | client fd << 16 | pipe fd.
+// Sockets are registered with 0 in the upper 32 bits, so ServerManager can tell them apart.
+bool CGI::addPipeToEpoll(void) {
+    struct epoll_event ev;
+    std::memset(&ev, 0, sizeof(ev));
+    ev.events = EPOLLIN;
+    ev.data.u64 = (static_cast<uint64_t>(_CGIIdentifier) << 32) |
+                  (static_cast<uint64_t>(_clientFd) << 16) | static_cast<uint64_t>(_pipeFd[0]);
+    if (epoll_ctl(_epfd, EPOLL_CTL_ADD, _pipeFd[0], &ev) == -1) {
+        log(Level::WARNING, "addPipeToEpoll() failed in CGI");
+        return false;
+    }
+    _readRegisteredFd = _pipeFd[0];
+    _pipeFd[0] = -1;
+    return true;
+}
+
+void CGI::execute(void) {
+    std::vector<char *> argv;
+    std::vector<char *> envp;
+    argv.push_back(const_cast<char *>(_interpreter.c_str()));
+    argv.push_back(const_cast<char *>(_scriptFile.c_str()));
+    argv.push_back(NULL);
+    for (size_t i = 0; i < _env.size(); ++i)
+        envp.push_back(const_cast<char *>(_env[i].c_str()));
+    envp.push_back(NULL);
+    execve(_interpreter.c_str(), &argv[0], &envp[0]);
+    _exit(1);  // execve() only returns on failure; the parent sees exit code 1 -> 502
+}
+
+// One write() per EPOLLOUT. -1 and 0 both stop feeding the child (no errno check).
 void CGI::flushWriteBuffer(void) {
     if (_postRegisteredFd == -1)
         return;
     ssize_t n = 0;
     if (_writeOffset < _writeTotal.size())
-        n = write(_postRegisteredFd,
-                  &_writeTotal[_writeOffset],
-                  _writeTotal.size() - _writeOffset);
+        n = write(_postRegisteredFd, &_writeTotal[_writeOffset], _writeTotal.size() - _writeOffset);
     if (n > 0) {
         _writeOffset += static_cast<size_t>(n);
         time(&_lastProgressTime);
         if (_writeOffset < _writeTotal.size())
             return;
     }
-    closePostPipe();
+    closePostPipe();  // all written (child sees EOF) or the child closed its stdin
 }
 
 void CGI::closePostPipe(void) {
@@ -211,220 +280,14 @@ void CGI::closeReadPipe(void) {
     _readRegisteredFd = -1;
 }
 
-bool CGI::spawnProcess(void) {
-    _pid = fork();
-    if (_pid == -1) {
-        log(Level::WARNING, "fork() failed for post pipe");
-        return false;
-    }
-    if (_pid == 0) {
-        // Child: stdin <- body pipe (POST) or /dev/null-like empty stdin, stdout -> our pipe.
-        if (_postPipeFd[0] != -1 && dup2(_postPipeFd[0], STDIN_FILENO) == -1)
-            _exit(1);
-        if (dup2(_pipeFd[1], STDOUT_FILENO) == -1)
-            _exit(1);
-        for (int fd = 3; fd <= highestFd(); ++fd)  // sockets, epoll, other CGIs' pipes
-            close(fd);
-        signal(SIGPIPE, SIG_DFL);  // the server ignores SIGPIPE; SIG_IGN survives execve()
-        execute();
-    } else {
-        // From here on the child exists: it is killed by killChild() and reaped by
-        // ServerManager::superviseCGIs(), whatever happens to this request.
-        _CGIPid = _pid;
-        _active = true;
-        _outputDone = false;
-        _exited = false;
-        _exitStatus = 0;
-        time(&_lastProgressTime);
-        close(_pipeFd[1]);
-        close(_postPipeFd[0]);
-        _pipeFd[1] = -1;
-        _postPipeFd[0] = -1;
-        _writeOffset = 0;
-        _writeTotal = _request->getBody();
-        if (_writeTotal.empty()) {
-            close(_postPipeFd[1]);  // nothing to send: the child reads EOF at once
-        } else {
-            _postRegisteredFd = _postPipeFd[1];
-            struct epoll_event ev;
-            std::memset(&ev, 0, sizeof(ev));
-            ev.events = EPOLLOUT;
-            ev.data.u64 = (static_cast<uint64_t>(_CGIIdentifier) << 32) |
-                          (static_cast<uint64_t>(_clientFd) << 16) |
-                          static_cast<uint64_t>(_postPipeFd[1]);
-            if (epoll_ctl(_epfd, EPOLL_CTL_ADD, _postPipeFd[1], &ev) == -1) {
-                close(_postPipeFd[1]);
-                close(_pipeFd[0]);
-                _postRegisteredFd = -1;
-                _writeTotal.clear();
-                return false;
-            }
-        }
-        _postPipeFd[1] = -1;
-        if (!addPipeToEpoll()) {
-            close(_pipeFd[0]);
-            return false;
-        }
-    }
-    return true;
-}
-
-bool CGI::addPipeToEpoll(void) {
-    struct epoll_event ev;
-    ev.events = EPOLLIN;
-    // fix: we have to make sure here that fds are never above the limit 65500 something
-    ev.data.u64 = (static_cast<uint64_t>(_CGIIdentifier) << 32) |
-                  (static_cast<uint64_t>(_clientFd) << 16) | static_cast<uint64_t>(_pipeFd[0]);
-    if (epoll_ctl(_epfd, EPOLL_CTL_ADD, _pipeFd[0], &ev) == -1) {
-        log(Level::WARNING, "addPipeToEpoll() failed in CGI");
-        return false;
-    }
-    _readRegisteredFd = _pipeFd[0];
-    return true;
-}
-
-void CGI::execute(void) {
-    char *argv[3];
-    argv[0] = &_argv[0][0];
-    argv[1] = &_argv[1][0];
-    argv[2] = NULL;
-    if (execve(_executable.c_str(), argv, const_cast<char **>(_envp)) == -1) {
-        log(Level::WARNING, "execve() failed in CGI");
-        _exit(1);
-    }
-}
-
-bool CGI::isCGIRequest(const HttpRequest &request) {
-    const std::string &uri = request.getUri();
-    size_t             queryPos = uri.find('?');
-    size_t             pathLen = (queryPos == std::string::npos) ? uri.size() : queryPos;
-
-    size_t dotPos = uri.rfind('.', pathLen - 1);
-    if (dotPos == std::string::npos) {
-        return false;
-    }
-
-    for (size_t i = 0; i < _knownExtensions.size(); i++)
-        if (request.getUriData().extension == _knownExtensions[i])
-            return true;
-    return false;
-}
-
-void CGI::init(HttpRequest *request, int clientFd, int epfd, int sid, const t_config *config) {
-
-    _CGIResponse.init(0, config, sid);
-    if (++nextCGIIdentifier == 0)
-        ++nextCGIIdentifier;
-    if (nextCGIIdentifier > 65535)
-        nextCGIIdentifier = 1;
-    _CGIIdentifier = nextCGIIdentifier;
-    _readRegisteredFd = -1;
-    _postRegisteredFd = -1;
-    _active = false;
-    _outputDone = false;
-    _exited = false;
-    _exitStatus = 0;
-    _request = request;
-    _epfd = epfd;
-    _sid = sid;
-    _clientFd = clientFd;
-    _cgiConfigs = &config->servers.at(sid).cgiConfigs;
-    _serverConfig = &config->servers.at(sid);
-    // TODO this can be better moved to Server class
-    if (!_knownExtensions.size())
-        for (size_t i = 0; i < _cgiConfigs->size(); ++i)
-            _knownExtensions.push_back(_cgiConfigs->at(i).extension);
-}
-
-void CGI::reset(void) {
-    // _clientFd = -1; //fix: was buggy but where does this happen instead or does it just get
-    // overwritten anyways
-    killChild();  // client went away (or response done): never leave a CGI running unattended
-    _active = false;
-    _outputDone = false;
-    _exited = false;
-    _exitStatus = 0;
-    _CGIResponseLen = 0;
-    _CGIIdentifier = 0;
-    _CGIResponse.reset();
-    _CGIResponseStr.erase();
-    _CGIResponseStream.erase();
-    closeReadPipe();
-    closePostPipe();
-    _scriptName.erase();
-    _executable.erase();
-    _argv.clear();
-}
-
-unsigned int CGI::getIdentifier(void) const { return _CGIIdentifier; }
-int          CGI::getReadFd(void) const { return _readRegisteredFd; }
-int          CGI::getPostFd(void) const { return _postRegisteredFd; }
-pid_t        CGI::getPid(void) const { return _CGIPid; }
-bool         CGI::isActive(void) const { return _active; }
-bool         CGI::awaitingExit(void) const { return _active && _outputDone && !_exited; }
-
-bool CGI::timedOut(time_t now) const {
-    return _active && now - _lastProgressTime >= CGI_TIMEOUT;
-}
-void         CGI::setReadFd(int fd) { _readRegisteredFd = fd; }
-void         CGI::setPostFd(int fd) { _postRegisteredFd = fd; }
-
-// int CGI::getPipeFd(void) const { return _pipeFd[0]; }
-
-bool CGI::doCGI(void) {
-    if (!scriptFileExists()) {
-        return false;
-    }
-    if (!initCGI()) {
-        return false;
-    }
-    if (!pipeIO()) {
-        return false;
-    }
-    if (!spawnProcess()) {
-        return false;
-    }
-    return true;
-}
-
-bool CGI::handleCGI() {
-    std::stringstream ss;
-    ss << "Server " << _sid << " CGI execution " << _request->getUri() << " ";
-    log(Level::INFO, ss.str());
-    _CGIResponseStream.erase();
-    _CGIResponseLen = 0;
-    if (!doCGI()) {
-        killChild();  // spawnProcess() may have forked before failing
-        _active = false;
-        _request->setStatusCode(500);
-        return false;
-    }
-    return true;
-}
-
-const CGIResponse &CGI::getResponse() { return _CGIResponse; }
-
-/*
- * CGI lifecycle (nothing here ever blocks):
- *
- *   buildResponse()  reads the child's stdout on EPOLLIN/EPOLLHUP until EOF.
- *   onExit()         is called by ServerManager::superviseCGIs(), which reaps every child
- *                    with waitpid(-1, WNOHANG) once per loop iteration.
- *   finalize()       builds the response once BOTH happened: EOF alone does not mean the
- *                    child is waitable yet (the kernel closes its fds before it turns into
- *                    a zombie), and an exit alone does not mean we read all the output.
- *   abort()          kills the child (timeout, read error) and builds an error page; the
- *                    zombie is still collected by superviseCGIs().
- */
+// One read() per EPOLLIN/EPOLLHUP. Only called after epoll reported the pipe readable, so
+// -1 is a real error. No errno check after read() (forbidden by the subject).
 int CGI::buildResponse(int pipeReadFd) {
     char    buf[BUFFER_SIZE];
     ssize_t bytesRead = read(pipeReadFd, buf, sizeof(buf));
 
-    // Only called after epoll reported the pipe readable, so -1 is a real error.
-    // No errno check after read() (forbidden by the subject).
     if (bytesRead > 0) {
-        _CGIResponseLen += bytesRead;
-        _CGIResponseStream.append(buf, bytesRead);
+        _output.append(buf, bytesRead);
         time(&_lastProgressTime);
         return RESPONSE_PENDING;
     }
@@ -490,21 +353,21 @@ void CGI::recordExit(int status) {
 
 int CGI::finalize(void) {
     bool cleanExit = WIFEXITED(_exitStatus) && WEXITSTATUS(_exitStatus) == 0;
-    if (!cleanExit || _CGIResponseLen == 0) {
+    if (!cleanExit || _output.empty()) {
         std::stringstream ss;
         ss << "CGI " << _request->getUri() << " failed (";
         if (WIFSIGNALED(_exitStatus))
             ss << "killed by signal " << WTERMSIG(_exitStatus);
         else
             ss << "exit code " << WEXITSTATUS(_exitStatus);
-        ss << ", " << _CGIResponseLen << " bytes of output)";
+        ss << ", " << _output.size() << " bytes of output)";
         log(Level::WARNING, ss.str());
         return abort(502);
     }
     _active = false;
-    _CGIResponse.setCGIResponseStr(_CGIResponseStream);
-    _CGIResponse.setCGIResponseLen(_CGIResponseLen);
     _CGIResponse.setConnection(true);
-    _CGIResponse.build(*_request);
+    if (!_setCookie.empty())
+        _CGIResponse.addHeader(_setCookie);
+    _CGIResponse.buildFromOutput(*_request, _output, _sessionId);
     return RESPONSE_READY;
 }

@@ -1,4 +1,6 @@
 #pragma once
+#include "../../ConfigParser/Structs.hpp"
+
 #include <cerrno>
 #include <cstdio>
 #include <cstdlib>
@@ -11,10 +13,9 @@ enum state { METHOD, URI, HTTP_VERSION, CR, FIELD_NAME, FIELD_VALUE, EOH, BODY, 
 enum chunkedBodyState { BYTES, LINE, _EOF };
 
 typedef struct s_uri {
-    std::string path;       //  "/python.py"
-    std::string pathInfo;   //  "/extra/info"
-    std::string query;      //  "key=value"
-    std::string extension;  //  ".py"
+    std::string raw;    //  "/cgi-bin/env.py/extra?key=value" exactly as received
+    std::string path;   //  "/cgi-bin/env.py/extra" percent-decoded, "//" merged
+    std::string query;  //  "key=value" (still encoded, as CGI expects it)
 } t_uri;
 
 // enum method{
@@ -26,7 +27,6 @@ typedef struct s_uri {
 class HttpRequest {
 
   public:
-    HttpRequest(size_t clientMaxBody);
     HttpRequest(const HttpRequest &obj);
     HttpRequest();
     const HttpRequest &operator=(const HttpRequest &obj);
@@ -35,8 +35,10 @@ class HttpRequest {
     int  parseURIContent(void);
     bool parsingDone();
   
-    void init(unsigned int clientMaxBody);
+    void init(const t_listenGroup *group);
     void reset();
+    bool isEmpty() const;        // nothing of a request received yet
+    bool takeContinue();         // true once if "Expect: 100-continue" should be answered
 
     // getters
     int                                       getStatusCode() const;
@@ -53,6 +55,10 @@ class HttpRequest {
     size_t                                    getBytesNeeded() const;
     std::string                               getHttpVersion() const;
     std::string                               getQuery() const;
+    const std::string                        &getRawUri() const;
+    std::string                               getHeader(const std::string &lowerName) const;
+    const t_server                           *getServer() const;    // never NULL after init()
+    const t_location                         *getLocation() const;  // NULL until headers are parsed
 
     // setters
     void setStatusCode(int status);
@@ -76,6 +82,10 @@ class HttpRequest {
     std::vector<char>                  _body;
     size_t                             _clientMaxBody;
     size_t                             _headerBytes;
+    const t_listenGroup               *_group;
+    const t_server                    *_server;
+    const t_location                  *_location;
+    bool                               _expectContinue;
 
     // size_t _bytes_read implent bytes_read!!! erase is to inefficient
 
@@ -101,4 +111,6 @@ class HttpRequest {
     bool brokenSyntax(size_t pos, size_t max_pos);
     bool addHeader();
     bool isTooLong(size_t pending);
+    bool resolveTarget();
+    void skipLeadingNewlines(const std::string &recvBuffer);
 };
