@@ -5,21 +5,37 @@ CXX = c++
 CXXFLAGS = -Wall -Wextra -Werror -MMD -MP -std=c++98 -pedantic -g #-fsanitize=address,undefined,bounds,float-divide-by-zero
 
 SOURCES = main.cpp
-CLASS_SOURCES = Error/Error.cpp Utils/Fd.cpp \
+
+CLASS_SOURCES = Error/Error.cpp \
+				Utils/Fd.cpp \
 				Poller/Poller.cpp \
 				Logger/Logger.cpp \
 				ServerManager/ServerManager.cpp \
 				Server/Server.cpp \
-				Session/SessionManager.cpp \
-				CGI/CGI.cpp CGI/CGI_helpers.cpp CGI/CGIResponse.cpp \
-				Client/Client.cpp \
-				Client/HttpRequest/HttpRequest.cpp Client/HttpRequest/HttpRequestGetters.cpp \
-				Client/HttpRequest/HttpRequestHelpers.cpp \
-				Client/HttpResponse/HttpResponse.cpp Client/HttpResponse/ReasonPhrase.cpp \
-				Client/HttpResponse/Upload.cpp \
-				ConfigParser/ConfigPrint.cpp ConfigParser/DirectiveHandlers.cpp \
-				ConfigParser/EvalTree.cpp ConfigParser/Lookup.cpp ConfigParser/Parser.cpp \
-				ConfigParser/ParseTree.cpp ConfigParser/Tokenizer.cpp
+				Session/SessionManager.cpp
+
+CLASS_SOURCES += $(addprefix CGI/, \
+					CGI.cpp \
+					CGI_helpers.cpp \
+					CGIResponse.cpp)
+
+CLASS_SOURCES += $(addprefix Client/, \
+				Client.cpp \
+				HttpRequest/HttpRequest.cpp \
+				HttpRequest/HttpRequestGetters.cpp \
+				HttpRequest/HttpRequestHelpers.cpp\
+				HttpResponse/HttpResponse.cpp \
+				HttpResponse/ReasonPhrase.cpp \
+				HttpResponse/Upload.cpp)
+
+CLASS_SOURCES += $(addprefix ConfigParser/, \
+				ConfigPrint.cpp \
+				DirectiveHandlers.cpp \
+				EvalTree.cpp \
+				Lookup.cpp \
+				Parser.cpp \
+				ParseTree.cpp \
+				Tokenizer.cpp)
 
 ALL_SOURCES = $(SOURCES) $(CLASS_SOURCES)
 
