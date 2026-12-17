@@ -9,6 +9,7 @@
 #define DEFAULT_MAX_BODY 1048576     // client_max_body_size when the config sets none (1M)
 #define MAX_BODY_LIMIT 1073741824UL  // largest client_max_body_size (1G); 0 in the config means this
 #define MAX_BACKLOG 4194304          // unparsed bytes buffered while a response/CGI is pending
+#define MAX_CGI_OUTPUT 134217728UL   // CGI output buffered at most (128M); more: 502
 
 #define SERVER_SOFTWARE "webserv/1.0"
 

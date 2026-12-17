@@ -20,7 +20,7 @@ with nothing but sockets, `epoll`, `fork`/`execve` and the C++98 standard librar
 | **Configuration** | several servers, several `listen` addresses each, virtual hosts by `server_name`, locations matched by longest prefix, `root` / `alias`, `index`, `autoindex`, `return` redirects, `allow_methods`, `error_page`, `client_max_body_size` in bytes/K/M/G. Errors name the line. `./webserv -t` checks a file and prints it. |
 | **Static files** | MIME types, directory listing, custom error pages, `Cache-Control: no-cache` so changes show at once. |
 | **Uploads** | `upload_store`: `multipart/form-data` (browser forms) or a raw body, 201 Created with a `Location`. Files are never overwritten. `DELETE` removes them. |
-| **CGI** | any extension → interpreter (`cgi_config .py /usr/bin/python3;`), CGI/1.1 environment, the body on stdin (un-chunked), output read until EOF, the script's own `Status` and headers passed on. The script runs in its own directory. Timeout → 504, failure → 502. |
+| **CGI** | any extension → interpreter (`cgi_config .py /usr/bin/python3;`), CGI/1.1 environment, the body on stdin (un-chunked), output read until EOF, the script's own `Status` and headers passed on. The script runs in its own directory. Timeout → 504, failure or more than 128M of output → 502. |
 | **Sessions (bonus)** | `session on;` keeps a session per browser on the server (`webserv_session` cookie, 30 min). CGIs read it from `SESSION_*` variables and change it with `X-Session-Set` / `X-Session-Destroy` response headers. |
 | **Robustness** | no crash on any input, no leaks (valgrind, ASan/UBSan clean), no zombie CGIs, Ctrl-C shuts down cleanly. A slow CGI never blocks other clients. |
 

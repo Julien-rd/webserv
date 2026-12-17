@@ -317,6 +317,14 @@ int CGI::buildResponse(int pipeReadFd) {
     ssize_t bytesRead = read(pipeReadFd, buf, sizeof(buf));
 
     if (bytesRead > 0) {
+        // The output is kept whole until EOF (for Content-Length). Without a limit, a script
+        // that never stops writing takes all memory until the kernel kills webserv.
+        if (_output.size() + static_cast<size_t>(bytesRead) > MAX_CGI_OUTPUT) {
+            std::stringstream ss;
+            ss << "CGI output is larger than " << MAX_CGI_OUTPUT << " bytes";
+            log(Level::WARNING, ss.str());
+            return abort(502);
+        }
         _output.append(buf, bytesRead);
         time(&_lastProgressTime);
         return RESPONSE_PENDING;
@@ -351,6 +359,7 @@ int CGI::abort(int statusCode) {
     killChild();
     closeReadPipe();
     closePostPipe();
+    std::string().swap(_output);  // clear() would keep the memory (up to MAX_CGI_OUTPUT)
     _active = false;
     _request->setStatusCode(statusCode);
     _CGIResponse.setConnection(true);

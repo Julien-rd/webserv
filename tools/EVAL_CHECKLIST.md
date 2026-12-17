@@ -32,7 +32,7 @@ If `php-cgi` is somewhere else, fix the `cgi_config .php` line in `config/defaul
 | Return value checked for -1 **and** 0 | Yes, all four places above. | |
 | `errno` after read/recv/write/send? | Never. Besides comments, `grep -rn errno --include=*.cpp .` only finds `epoll_create`/`epoll_wait` (EINTR on Ctrl-C), the setup of the listening sockets and `close()` (`Error/Error.cpp`), and `strtoul` in the header parser. | run the grep |
 | Every fd through epoll? | Sockets and CGI pipes: yes, all of them. Regular files (static files, error pages, uploads) are read and written directly: epoll cannot watch regular files (`epoll_ctl` refuses them with `EPERM`), a disk file is always "ready". | `Client/HttpResponse/HttpResponse.cpp:289` |
-| CGI | `fork` (`CGI/CGI.cpp:189`), the child `chdir`s to the script's directory (`:202`) and `execve`s the interpreter with the script as argument (`:275`). Body on stdin through a pipe (un-chunked first), output read from a pipe until EOF, both pipes in epoll. Children are reaped with `waitpid(-1, WNOHANG)` (`ServerManager/ServerManager.cpp:136`), never a blocking wait. A script that stays silent for `cgi_timeout` seconds is killed: 504. | |
+| CGI | `fork` (`CGI/CGI.cpp:189`), the child `chdir`s to the script's directory (`:202`) and `execve`s the interpreter with the script as argument (`:275`). Body on stdin through a pipe (un-chunked first), output read from a pipe until EOF, both pipes in epoll. Children are reaped with `waitpid(-1, WNOHANG)` (`ServerManager/ServerManager.cpp:136`), never a blocking wait. A script that stays silent for `cgi_timeout` seconds is killed: 504. The output is kept whole until EOF (for `Content-Length`), at most 128M (`MAX_CGI_OUTPUT`, `Utils/Macros.hpp`; more than the 100 MB the 42 tester sends through its CGI): a script that never stops writing is killed, 502. | |
 | Timeouts | `ServerManager::timeoutClients` (`ServerManager/ServerManager.cpp:98`): idle connections are closed after `client_timeout`, a client that stops in the middle of a request gets 408. | |
 | No relink | `make` twice. Object files and dependency files live in `objects/`. | |
 
@@ -151,6 +151,7 @@ exits cleanly: the child is killed and reaped.
 | a 30 MB upload to `/uploads/` (limit 20M) | 413 at once, before the body is sent |
 | `/cgi-bin/loop.py` (endless loop) | 504 after 10 s, the rest of the site keeps working |
 | `/cgi-bin/crash.py` | 502 |
+| `/cgi-bin/spam.py` (writes forever) while watching `VmRSS` | 502 in under a second, memory goes back down |
 | telnet, type half a request, wait 60 s | 408, connection closed |
 | `curl -H "Transfer-Encoding: chunked" --data-binary @Makefile localhost:8080/cgi-bin/echo.py` | the Makefile back |
 | `printf 'GET / HTTP/1.1\r\n\r\n' \| nc localhost 8080` | 400 (HTTP/1.1 requires `Host`) |

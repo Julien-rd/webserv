@@ -263,6 +263,8 @@ body_has "relative path" "read data.txt"
 expect 200 "chunked request body: un-chunked for the CGI" -H "Transfer-Encoding: chunked" --data-binary @Makefile "$B/cgi-bin/echo.py"
 if cmp -s "$BODY" Makefile; then ok "echo.py got exactly the Makefile"; else ko "echo.py got something else"; fi
 expect 502 "a script that fails" "$B/cgi-bin/crash.py"
+expect 502 "a script that never stops writing is killed at 128M of output" "$B/cgi-bin/spam.py"
+server_alive
 expect 404 "a script that does not exist" "$B/cgi-bin/missing.py"
 expect 405 "DELETE on a CGI location" -X DELETE "$B/cgi-bin/env.py"
 if [ "$QUICK" = 0 ]; then
